@@ -75,3 +75,7 @@ python3 tests/test_customize.py
 They run in a throwaway home folder and do not touch your desktop.
 
 Names and comments inside the code are in Spanish; everything the program shows is in English.
+
+## License
+
+[MIT](LICENSE)

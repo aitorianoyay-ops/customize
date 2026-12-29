@@ -13,6 +13,7 @@ It is a single Python file with no dependencies.
 - **Windows, blur and animations**: windows that burn, shatter or swirl, where the desktop supports it
 - **Widgets**: clock, weather, music, system monitor, visualizer… and a creator to build your own piece by piece, or in QML
 - **Shortcuts, icons, cursor, fonts, terminal and prompt**
+- **The whole terminal**, with [MyTerminal](#myterminal)
 - **A free zone** for your own configuration code and commands
 
 | | |
@@ -49,6 +50,40 @@ customize --restore              undo everything this program has done
 
 In the program: arrows and Enter to choose, Tab for the next step, `a` to apply, `z` to undo a choice, `?` for help. The mouse works too.
 
+## MyTerminal
+
+```sh
+customize --MT
+```
+
+A program of its own, inside customize, just for the terminal.
+
+![MyTerminal](media/myterminal.jpg)
+
+- **14 styles** and a “Surprise me” button
+- **Colors** (the 16 of them, one by one if you like), **font, window, tabs, cursor** and a **picture behind the text**
+- **A prompt made piece by piece**: folder, git, language, battery, time, your own text… in nine shapes. It uses `starship`
+- **A welcome** when a terminal opens: your name in huge letters, pixel art, your own picture or ASCII art, system information, a reminder, a random phrase
+- **Commands** (`mkcd`, `extract`, better lists, your own) **and keys** for splits and tabs
+- **A free zone** with files of your own that are read last
+
+```
+customize --MT --style NAME      apply a ready-made style
+customize --MT --surprise        invent a terminal and apply it
+customize --MT --profile NAME    apply a saved profile
+customize --MT --preview         show what would change
+customize --MT --off             turn it off
+```
+
+The prompt, the welcome and the commands work in bash, zsh and fish. The rest depends on your terminal:
+
+| Terminal | State |
+|---|---|
+| kitty | Tested in live sessions with bash and fish |
+| ghostty, foot, Alacritty, Konsole, GNOME Terminal | Written from their documentation, not tried on a real installation yet |
+
+Each desktop keeps its own terminal, and what you set here wins over the terminal step of customize.
+
 ## Desktops
 
 | Desktop | State |
@@ -64,7 +99,7 @@ Not every desktop can do everything: the program hides or explains what yours do
 - The previous value of everything it changes is saved in `~/.config/customize/history`. `--undo` goes back one step and `--restore` goes back to the start. If something cannot be undone, its backup is kept.
 - In your own files it only adds a marked block (`>>> customize >>>`) or changes single settings. The rest stays as it was.
 - Codes pasted from other people only bring looks: any command, shortcut, file path or QML inside them is discarded.
-- It only uses the network for the weather widget (open-meteo.com, or wttr.in with conky).
+- It only uses the network for the weather widget (open-meteo.com, or wttr.in with conky) and for the `weather` command of MyTerminal, if you turn it on (wttr.in).
 
 ## Tests
 

@@ -117,12 +117,78 @@ class SharedCodes(unittest.TestCase):
         self.assertNotIn("${exec EVIL", t.replace("$$", ""))
 
 
+class MyTerminalTests(unittest.TestCase):
+    def plan(self, s):
+        return [o for o in cz.mt_plan(s) if isinstance(o, FILE_OPS)]
+
+    def apply(self, ops):
+        self.assertEqual([t for r, t in cz.ejecutar(ops, "MyTerminal") if r == "fallo"], [])
+
+    def full(self, style):
+        s = cz.mt_estado("niri")
+        cz.mt_poner_estilo(s, style)
+        s["usar"] = dict.fromkeys(cz.MT_SECCIONES, True)
+        s["teclas"] = [dict(x) for x in cz.MT_TECLAS]
+        s["shell"]["utiles"] = list(cz.MT_UTILES)
+        s["shell"]["alias"] = [{"nombre": "hi", "orden": "echo 'it'\"'\"'s' $HOME"}]
+        s["saludo"].update(nota="don't `forget` $(this)", frase=True, info=True, hola=True)
+        return s
+
+    def test_styles_apply_and_undo_next_to_customize(self):
+        cz.escribir(HOME + "/.bashrc", "alias ll='ls -l'\n")
+        before = tree()
+        self.apply([o for o in cz.ESCRITORIOS["niri"].plan(state("niri")) if isinstance(o, FILE_OPS)])
+        only_customize = tree()
+        for style in cz.MT_ESTILOS:
+            with self.subTest(style):
+                self.apply(self.plan(self.full(style)))
+                self.assertNotEqual(tree(), only_customize)
+                self.assertEqual(cz.deshacer_ultimo()[1], [])
+                self.assertEqual(tree(), only_customize)
+        self.assertEqual(cz.deshacer_ultimo()[1], [])
+        self.assertEqual(tree(), before)
+
+    def test_shells_accept_what_is_written(self):
+        for style in ("Neon", "Arcade", "Developer"):
+            self.apply(self.plan(self.full(style)))
+            for shell, files in (("sh", ("welcome-niri.sh",)), ("bash", ("shell-niri.sh", "welcome-niri.sh")), ("zsh", ("shell-niri.sh",)), ("fish", ("shell-niri.fish",))):
+                for f in files if cz.shutil.which(shell) else ():
+                    with self.subTest(style=style, shell=shell):
+                        r = subprocess.run([shell, "-n", f"{cz.MT}/{f}"], capture_output=True, text=True)
+                        self.assertEqual((r.returncode, r.stderr), (0, ""))
+            r = subprocess.run(["bash", "--norc", "-ic", f'. "{cz.MT}/shell-niri.sh"\nhi'], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.stdout.splitlines()[-1:], [f"it's {HOME}"], r.stderr)
+            self.assertIn("`forget` $(this)", subprocess.run(["sh", cz.MT + "/welcome-niri.sh"], capture_output=True, text=True).stdout)
+            cz.deshacer_ultimo()
+
+    def test_prompts_are_valid_toml(self):
+        import tomllib
+        s = self.full("Neon")
+        for name, prompt in cz.MT_PROMPTS.items():
+            for shape in cz.MT_FORMAS:
+                for lines in (1, 2):
+                    pieces = [cz.trozo_prompt(t, "acento", side, 'a[b]$(c)\\"') for t in cz.MT_PIEZAS for side in ("left", "right")]
+                    s["prompt"] = {**prompt, "forma": shape, "lineas": lines, "piezas": pieces, "simbolo": '$[x]\\"'}
+                    with self.subTest(name, shape=shape, lines=lines):
+                        self.assertIn("character", tomllib.loads(cz.mt_starship(s)))
+
+    def test_every_step_draws_without_hd(self):
+        ui = cz.MyTerminal("niri")
+        for name in cz.MT_ESTILOS:
+            cz.mt_poner_estilo(ui.s, name)
+            for ui.paso in range(len(ui.PASOS)):
+                self.assertTrue(ui.items())
+                for mode in ("", "estilo", "colores", "prompt", "saludo", "shell"):
+                    cz.mt_celdas(cz.Lienzo(90, 40, "#000000"), 0, 0, 80, 30, ui.s, mode, None)
+
+
 class CommandLine(unittest.TestCase):
     def run_it(self, *a):
         return subprocess.run([sys.executable, PROGRAM, *a], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
 
     def test_messages_and_exit_codes(self):
-        for args, code in ((["--help"], 0), (["--profiles"], 0), (["--undo"], 0), ([], 2), (["--desktop", "nope"], 2), (["--desktop", "niri", "--profile", "nope"], 1), (["--desktop", "niri", "--nope"], 2)):
+        for args, code in ((["--help"], 0), (["--profiles"], 0), (["--undo"], 0), ([], 2), (["--desktop", "nope"], 2), (["--desktop", "niri", "--profile", "nope"], 1), (["--desktop", "niri", "--nope"], 2),
+                           (["--MT"], 2), (["--MT", "--profiles"], 0), (["--desktop", "niri", "--MT", "--preview"], 0), (["--desktop", "niri", "--mt", "--style", "nope"], 1), (["--MT", "--profile", "nope"], 1), (["--MT", "--nope"], 2)):
             with self.subTest(args):
                 r = self.run_it(*args)
                 self.assertEqual(r.returncode, code, r.stderr)

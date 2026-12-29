@@ -11,6 +11,15 @@ Usage:
   customize --preview              show what would change, without touching anything
   customize --undo                 undo the last time you applied
   customize --restore              undo everything this program has done
+
+MyTerminal, a program of its own just for the terminal: font, prompt, welcome, commands, keys…
+  customize --MT                   open MyTerminal
+  customize --MT --style NAME      apply a ready-made style      (no name: see the list)
+  customize --MT --surprise        invent a terminal and apply it
+  customize --MT --profile NAME    apply a saved profile         (--profiles: see yours)
+  customize --MT --preview         show what would change
+  customize --MT --off             turn it off; --undo works too
+
 Add --desktop ID to choose another one: niri hyprland kde gnome sway driftwm xfce cinnamon mate i3
 
 Everything is kept in ~/.config/customize. It needs nothing else installed to work;
@@ -624,20 +633,24 @@ class Archivo:
 
 class Bloque:
     """Unas líneas marcadas dentro de un archivo del usuario; el resto no se toca."""
-    def __init__(self, ruta, texto, com="#", antes_de=None, cierre=""):
-        self.ruta, self.texto, self.com, self.antes_de, self.cierre = ruta, texto, com, antes_de, cierre
+    def __init__(self, ruta, texto, com="#", antes_de=None, cierre="", marca="customize"):
+        self.ruta, self.texto, self.com, self.antes_de, self.cierre, self.marca = ruta, texto, com, antes_de, cierre, marca
 
     def desc(self):
         return f"Add to {corto(self.ruta)}: {self.texto.strip().splitlines()[0][:70]}"
 
     @staticmethod
-    def quitar(s):
-        return re.sub(r"\n?[^\n]*>>> customize >>>.*?<<< customize <<<[^\n]*\n?", "\n", s, flags=re.S).lstrip("\n") if ">>> customize >>>" in s else s
+    def rx(marca):
+        return rf"[^\n]*>>> {marca} >>>.*?<<< {marca} <<<[^\n]*\n?"
+
+    @staticmethod
+    def quitar(s, marca="customize"):
+        return re.sub(r"\n?" + Bloque.rx(marca), "\n", s, flags=re.S).lstrip("\n") if f">>> {marca} >>>" in s else s
 
     def hacer(self):
         s = leer(self.ruta, None)
-        m = re.search(r"[^\n]*>>> customize >>>.*?<<< customize <<<[^\n]*\n?", s or "", re.S)
-        bloque = f"{self.com} >>> customize >>>{self.cierre}\n{self.texto.strip()}\n{self.com} <<< customize <<<{self.cierre}\n"
+        m = re.search(self.rx(self.marca), s or "", re.S)
+        bloque = f"{self.com} >>> {self.marca} >>>{self.cierre}\n{self.texto.strip()}\n{self.com} <<< {self.marca} <<<{self.cierre}\n"
         nuevo, puesto = s or "", bloque
         if m:
             nuevo = nuevo[:m.start()] + bloque + nuevo[m.end():]
@@ -650,7 +663,7 @@ class Bloque:
                 nuevo += puesto
         if nuevo != s:
             escribir(self.ruta, nuevo)
-        return {"t": "bloque", "ruta": self.ruta, "antes": m.group(0) if m else None, "puesto": puesto, "existia": s is not None}
+        return {"t": "bloque", "marca": self.marca, "ruta": self.ruta, "antes": m.group(0) if m else None, "puesto": puesto, "existia": s is not None}
 
 
 class ClaveJson:
@@ -913,16 +926,16 @@ def deshacer_uno(u):
         else:
             escribir(u["ruta"], a)
     elif t == "bloque":
-        s = leer(u["ruta"])
+        s, marca = leer(u["ruta"]), u.get("marca", "customize")
         if a is None:
-            s = s.replace(u["puesto"], "", 1) if u["puesto"] in s else Bloque.quitar(s)
+            s = s.replace(u["puesto"], "", 1) if u["puesto"] in s else Bloque.quitar(s, marca)
             if not u["existia"] and not s.strip():
                 if os.path.exists(u["ruta"]):
                     os.remove(u["ruta"])
                 return
             escribir(u["ruta"], s)
         else:
-            escribir(u["ruta"], re.sub(r"[^\n]*>>> customize >>>.*?<<< customize <<<[^\n]*\n?", lambda _: a, s, flags=re.S))
+            escribir(u["ruta"], re.sub(Bloque.rx(marca), lambda _: a, s, flags=re.S))
     elif t == "json":
         igual = u["texto"] is not None and leer(u["ruta"]) == u["dejado"]
         if a is None and u.get("defecto") is not None:      # la shell en marcha no nota que una clave desaparece: primero su valor normal
@@ -1240,6 +1253,10 @@ def orden_de(a):
 
 # ───────────────────────── Trozos comunes ─────────────────────────
 
+MARCA_MT = "customize MyTerminal"
+MT_ALACRITTY = CONF + "/alacritty/myterminal.toml"
+ANTES_MT = rf"^[^\n]*>>> {MARCA_MT} >>>"        # lo de MyTerminal se lee después: es más concreto y manda
+
 PROMPTS = {
     "Leave as is": None,
     "Minimal": 'format = "$directory$character"\nadd_newline = false\n[directory]\nstyle = "@acento"\n[character]\nsuccess_symbol = "[›](bold @acento2)"\nerror_symbol = "[›](bold @rojo)"\n',
@@ -1251,6 +1268,21 @@ PROMPTS = {
 }
 
 
+RECARGA_KITTY = Orden(*["pkill -USR1 -O 2 -u $(id -u) -x kitty || true"] * 2, "Reload the kitty windows")
+
+
+def colores_kitty(p, a):
+    L = [f"background {p['fondo']}", f"foreground {p['texto']}", f"cursor {p['acento']}", f"cursor_text_color {p['fondo']}", f"selection_background {p['acento']}",
+         f"selection_foreground {encima(p['acento'])}", f"url_color {p['acento2']}", f"active_border_color {p['acento']}", f"inactive_border_color {p['panel']}",
+         f"active_tab_background {p['acento']}", f"active_tab_foreground {encima(p['acento'])}", f"inactive_tab_background {p['panel']}", f"inactive_tab_foreground {p['tenue']}"]
+    L += [f"color{i} {c}" for i, c in enumerate(a)]
+    if re.search(r"fg:\s*2[345]\d", leer(CONF + "/starship.toml")):   # el prompt de end-4 saca de aquí sus colores
+        m = material(p)
+        L += [f"color{n} {m[k]}" for n, k in ((232, "on_primary"), (233, "on_primary_container"), (234, "on_secondary"), (235, "on_secondary_container"), (255, "primary"), (254, "primary_container"),
+                                              (253, "secondary"), (252, "secondary_container"), (251, "outline"), (250, "outline"), (249, "error"), (248, "error_container"))]
+    return L
+
+
 def ops_terminal(s, xdg):
     """Colores, letra, transparencia y prompt de las terminales instaladas."""
     p, t, u, a = s["paleta"], s["term"], s["usar"], ansi16(s["paleta"])
@@ -1260,29 +1292,22 @@ def ops_terminal(s, xdg):
     if hay("kitty"):
         L = ["# Generated by customize; only loaded on this desktop."]
         if u["colores"]:
-            L += [f"background {p['fondo']}", f"foreground {p['texto']}", f"cursor {p['acento']}", f"cursor_text_color {p['fondo']}", f"selection_background {p['acento']}",
-                  f"selection_foreground {encima(p['acento'])}", f"url_color {p['acento2']}", f"active_border_color {p['acento']}", f"inactive_border_color {p['panel']}",
-                  f"active_tab_background {p['acento']}", f"active_tab_foreground {encima(p['acento'])}", f"inactive_tab_background {p['panel']}", f"inactive_tab_foreground {p['tenue']}"]
-            L += [f"color{i} {c}" for i, c in enumerate(a)]
-            if re.search(r"fg:\s*2[345]\d", leer(CONF + "/starship.toml")):   # el prompt de end-4 saca de aquí sus colores
-                m = material(p)
-                L += [f"color{n} {m[k]}" for n, k in ((232, "on_primary"), (233, "on_primary_container"), (234, "on_secondary"), (235, "on_secondary_container"), (255, "primary"), (254, "primary_container"),
-                                                      (253, "secondary"), (252, "secondary_container"), (251, "outline"), (250, "outline"), (249, "error"), (248, "error_container"))]
+            L += colores_kitty(p, a)
         if u["terminal"]:
             L += [f"background_opacity {t['opacidad'] / 100:.2f}", f"window_margin_width {t['margen']}", f"font_size {t['tam']}",
                   "cursor_shape " + {"Bar": "beam", "Block": "block", "Underline": "underline"}[t["cursor"]], f"cursor_trail {1 if t['estela'] else 0}"]
         if mono:
             L.append(f"font_family {mono}")
         ops += [Archivo(f"{CONF}/kitty/customize-{xdg}.conf", "\n".join(L) + "\n"),
-                Bloque(CONF + "/kitty/kitty.conf", "include customize-${XDG_CURRENT_DESKTOP}.conf"),
-                Orden("pkill -USR1 -O 2 -u $(id -u) -x kitty || true", "pkill -USR1 -O 2 -u $(id -u) -x kitty || true", "Reload the kitty windows")]
+                Bloque(CONF + "/kitty/kitty.conf", "include customize-${XDG_CURRENT_DESKTOP}.conf", antes_de=ANTES_MT),
+                RECARGA_KITTY]
     if hay("ghostty"):
         L = [f"background = {p['fondo']}", f"foreground = {p['texto']}", f"cursor-color = {p['acento']}", f"selection-background = {p['acento']}", f"selection-foreground = {encima(p['acento'])}"] + [f"palette = {i}={c}" for i, c in enumerate(a)] if u["colores"] else []
         if u["terminal"]:
             L += [f"background-opacity = {t['opacidad'] / 100:.2f}", f"window-padding-x = {t['margen']}", f"window-padding-y = {t['margen']}", f"font-size = {t['tam']}", "cursor-style = " + {"Bar": "bar", "Block": "block", "Underline": "underline"}[t["cursor"]]]
         if mono:
             L.append(f'font-family = "{mono}"')
-        ops += [Archivo(CONF + "/ghostty/customize", "\n".join(L) + "\n"), Bloque(CONF + "/ghostty/config", "config-file = ?customize")]
+        ops += [Archivo(CONF + "/ghostty/customize", "\n".join(L) + "\n"), Bloque(CONF + "/ghostty/config", "config-file = ?customize", antes_de=ANTES_MT)]
     if hay("foot"):
         h = lambda c: c.lstrip("#")
         L = []
@@ -1293,7 +1318,7 @@ def ops_terminal(s, xdg):
         L += ["[colors]"] + ([f"alpha={t['opacidad'] / 100:.2f}"] if u["terminal"] else [])
         if u["colores"]:
             L += [f"background={h(p['fondo'])}", f"foreground={h(p['texto'])}"] + [f"{'regular' if i < 8 else 'bright'}{i % 8}={h(c)}" for i, c in enumerate(a)]
-        ops += [Archivo(CONF + "/foot/customize.ini", "\n".join(L) + "\n"), Bloque(CONF + "/foot/foot.ini", f"[main]\ninclude={CONF}/foot/customize.ini")]
+        ops += [Archivo(CONF + "/foot/customize.ini", "\n".join(L) + "\n"), Bloque(CONF + "/foot/foot.ini", f"[main]\ninclude={CONF}/foot/customize.ini", antes_de=ANTES_MT)]
     if hay("alacritty"):
         n = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
         L = []
@@ -1308,7 +1333,7 @@ def ops_terminal(s, xdg):
         except tomllib.TOMLDecodeError:
             imp = []
         mia = CONF + "/alacritty/customize.toml"
-        ops += [Archivo(mia, "\n".join(L) + "\n"), ClaveToml(CONF + "/alacritty/alacritty.toml", "general", "import", json.dumps([*[x for x in imp if x != mia], mia], ensure_ascii=False))]
+        ops += [Archivo(mia, "\n".join(L) + "\n"), ClaveToml(CONF + "/alacritty/alacritty.toml", "general", "import", json.dumps([*[x for x in imp if x != mia and x != MT_ALACRITTY], mia, *[x for x in imp if x == MT_ALACRITTY]], ensure_ascii=False))]
     if u["terminal"] and PROMPTS.get(t["prompt"]):
         txt = PROMPTS[t["prompt"]].replace("@sobre2", encima(p["acento2"])).replace("@sobre", encima(p["acento"]))
         for k in sorted(p, key=len, reverse=True):
@@ -1319,7 +1344,7 @@ def ops_terminal(s, xdg):
             ops.append(Archivo(CONF + "/fish/conf.d/customize.fish", f'# Generated by customize\nset -l suyo "{MIO}/starship-$XDG_CURRENT_DESKTOP.toml"\ntest -f "$suyo"; and set -gx STARSHIP_CONFIG "$suyo"\n'))
         for rc in (".bashrc", ".zshrc"):
             if "starship" in leer(CASA + "/" + rc):
-                ops.append(Bloque(CASA + "/" + rc, f'[ -f "{MIO}/starship-$XDG_CURRENT_DESKTOP.toml" ] && export STARSHIP_CONFIG="{MIO}/starship-$XDG_CURRENT_DESKTOP.toml"'))
+                ops.append(Bloque(CASA + "/" + rc, f'[ -f "{MIO}/starship-$XDG_CURRENT_DESKTOP.toml" ] && export STARSHIP_CONFIG="{MIO}/starship-$XDG_CURRENT_DESKTOP.toml"', antes_de=ANTES_MT))
     return ops
 
 
@@ -2279,6 +2304,9 @@ PAQUETES = {
     "mpvpaper": ("video wallpapers", dict(yay="mpvpaper", paru="mpvpaper")),
     "picom": ("blur and rounded corners on X11", dict(pacman="picom", apt="picom", dnf="picom", zypper="picom")),
     "starship": ("the prompt styles", dict(pacman="starship", apt="starship", dnf="starship", zypper="starship")),
+    "fastfetch": ("the system information", dict.fromkeys(("pacman", "apt", "dnf", "zypper"), "fastfetch")),
+    "eza": ("file lists with icons", dict.fromkeys(("pacman", "apt", "dnf", "zypper"), "eza")),
+    "bat": ("cat with colors", dict.fromkeys(("pacman", "apt", "dnf", "zypper"), "bat")),
     "playerctl": ("music shortcuts and widgets", dict(pacman="playerctl", apt="playerctl", dnf="playerctl", zypper="playerctl")),
 }
 
@@ -3417,7 +3445,7 @@ class Lienzo:
         fila = self.c[y]
         for ch in texto:
             a = ancho(ch)
-            if a == 0 or not ch.isprintable():
+            if a == 0 or not (ch.isprintable() or unicodedata.category(ch) == "Co"):      # Co: los iconos de las Nerd Font
                 continue
             if x < 0 or x + a > self.w:
                 break
@@ -4142,24 +4170,28 @@ class VistaHD:
                         self.hecho = (clave, self.hecho[1] if self.hecho else None)
             self.avisar()
 
-    def dibuja(self, s, w, h, modo, t):
+    def imagen(self, f, pal, w, h):
+        """Prepara un fondo como PNG en base64 y devuelve su clave en self.png."""
         import base64
-        f, B = s["fondo"], s["blur"]
-        gen = f["tipo"] == "generado"
-        k = json.dumps([f, s["paleta"] if gen or f["filtro"] != "None" else 0, w, h])
+        k = json.dumps([f, pal if f["tipo"] == "generado" or f["filtro"] != "None" else 0, w, h])
         if k not in self.png:
             d = None
             try:
-                d = reducir(f, s["paleta"], w, h, "png")
+                d = reducir(f, pal, w, h, "png")
             except subprocess.SubprocessError:
                 pass
             if not d:
-                a = {**f, "tipo": "generado", "estilo": "Gradient", "semilla": 1}
-                d = reducir(a, s["paleta"], w, h, "png")
+                d = reducir({**f, "tipo": "generado", "estilo": "Gradient", "semilla": 1}, pal, w, h, "png")
             while len(self.png) > 40:
                 self.png.pop(next(iter(self.png)))
             self.png[k] = base64.b64encode(d).decode()
-        im, bo = self.png[k], ""
+        return k
+
+    def dibuja(self, s, w, h, modo, t):
+        import base64
+        f, B = s["fondo"], s["blur"]
+        k, bo = self.imagen(f, s["paleta"], w, h), ""
+        im = self.png[k]
         if B["si"] and "blur" in ESCRITORIOS[s["escritorio"]].puede:
             kb = (k, B["tam"], B["pasadas"], B["sat"])
             if kb not in self.borr:
@@ -4414,6 +4446,9 @@ class Informe:
 
 class Programa:
     PASOS = ["Desktop", "Style", "Colors", "Wallpaper", "Windows", "Blur", "Animations", "Widgets", "Shortcuts", "Icons and font", "Terminal", "Free zone", "Apply"]
+    SEC = [None, None, "colores", "fondo", "ventanas", "blur", "anim", "widgets", "atajos", "aspecto", "terminal", "extra", None]      # la sección que cambia cada paso
+    VISTA = VistaHD
+    NOMBRE, PERFILES, PASOS_ANIM, PASO_W = "customize", "profiles", (1, 6), 7
 
     def __init__(self, esc=None):
         self.paso, self.sel, self.scroll = 0, 0, 0
@@ -4438,8 +4473,8 @@ class Programa:
 
     # ── Estado ──
     def cargar(self, esc):
-        f = f"{MIO}/state-{esc}.json"
-        self.s = estado_nuevo(esc)
+        self.s = self.nuevo(esc)
+        f = self.archivo()
         if os.path.exists(f):
             try:
                 completar(self.s, json.loads(leer(f)))
@@ -4452,10 +4487,20 @@ class Programa:
                 pass    # si su configuración es rara, se parte de los valores normales
         self.atras = []
 
+    @staticmethod
+    def nuevo(esc):
+        return estado_nuevo(esc)
+
+    def archivo(self):
+        return f"{MIO}/state-{self.s['escritorio']}.json"
+
+    def plan(self, real=True):
+        return self.e().plan(copy.deepcopy(self.s), real)
+
     def guardar(self):
         t = json.dumps(self.s, indent=2, ensure_ascii=False) + "\n"
         if any(self.s["usar"].values()):
-            escribir(f"{MIO}/state-{self.s['escritorio']}.json", t)
+            escribir(self.archivo(), t)
 
     def recordar(self, que):
         """Guarda un paso para poder deshacer con z. Los cambios seguidos del mismo ajuste cuentan como uno."""
@@ -4553,13 +4598,20 @@ class Programa:
         for n, d in ESTILOS.items():
             p = PALETAS[d[1]]
             r.append(self.opcion(n, self.s["estilo"] == n, lambda n=n: usar(n), d[0], [p[c] for c in ("fondo", "acento", "acento2", "acento3")], previa=lambda x, n=n: self.previa_estilo(x, n)))
-        r.append(self.titulo("My profiles"))
-        for f in sorted(glob.glob(MIO + "/profiles/*.json")):
+        return r + self.mis_perfiles()
+
+    def mis_perfiles(self):
+        r = [self.titulo("My profiles")]
+        for f in sorted(glob.glob(f"{MIO}/{self.PERFILES}/*.json")):
             n = os.path.basename(f)[:-5]
             r.append(self.opcion(n, False, lambda f=f, n=n: self.cargar_perfil(f, n), "saved by you", ayuda="Enter to use it · Del to delete it"))
             r[-1]["borrar"] = lambda f=f, n=n: setattr(self, "ventana", Informe(self, "Delete profile", [("texto", f"Delete the profile “{n}”?")], lambda: os.remove(f)))
         r.append(self.boton("Save what I have as a profile", self.guardar_perfil, "Also with the g key"))
         return r
+
+    def sorpresa(self):
+        poner_sorpresa(self.s, self.conservar)
+        self.anim_t0 = time.time()
 
     def previa_estilo(self, x, n):
         est = random.getstate()
@@ -4574,16 +4626,17 @@ class Programa:
             return self.di("That profile is damaged")
         self.recordar(None)
         d["escritorio"] = self.s["escritorio"]
-        self.s = completar(estado_nuevo(self.s["escritorio"]), d)
-        ajustar_anim(self.s)
+        self.s = completar(self.nuevo(self.s["escritorio"]), d)
+        if "anim" in self.s:
+            ajustar_anim(self.s)
         self.di(f"Profile “{n}” loaded")
 
     def guardar_perfil(self):
         def ya(n):
             n = re.sub(r"[/\0]", "-", n).strip(" .")
             if n:
-                escribir(f"{MIO}/profiles/{n}.json", json.dumps(self.s, indent=2, ensure_ascii=False) + "\n")
-                self.di(f"Profile “{n}” saved in {corto(MIO)}/profiles")
+                escribir(f"{MIO}/{self.PERFILES}/{n}.json", json.dumps(self.s, indent=2, ensure_ascii=False) + "\n")
+                self.di(f"Profile “{n}” saved in {corto(MIO)}/{self.PERFILES}")
         self.ventana = Escribir(self, "Profile name", self.s["estilo"] or "My desktop", ya)
 
     def p_colores(self):
@@ -4984,7 +5037,12 @@ class Programa:
     def p_terminal(self):
         t = "terminal"
         ins = [x for x in ("kitty", "ghostty", "foot", "alacritty") if hay(x)]
-        return [self.titulo("Terminal"), self.nota("Found: " + ", ".join(ins) if ins else "I can't find kitty, ghostty, foot or alacritty; only the prompt will change."),
+        def mt():
+            self.guardar()
+            self.fuera([sys.executable, YO, "--MT", "--desktop", self.s["escritorio"]])
+        manda = [MT_SECCIONES[k].lower() for k, v in leer_json(f"{MT}/state-{self.s['escritorio']}.json").get("usar", {}).items() if v and k in MT_SECCIONES]
+        return [self.titulo("Terminal"), self.boton("Open MyTerminal…", mt, "Fonts, a prompt made piece by piece, a welcome, commands and keys. Also: customize --MT", True),
+                *([self.nota(f"MyTerminal is in charge of: {', '.join(manda)}. What you change here in those does not show.", "amarillo")] if manda else []), self.nota("Found: " + ", ".join(ins) if ins else "I can't find kitty, ghostty, foot or alacritty; only the prompt will change."),
                 self.barra("Opacity", "term.opacidad", 10, 100, t, "%", 5, libre=False), *self.cuidar(), self.barra("Margin", "term.margen", 0, 60, t, "px", 2), self.barra("Font size", "term.tam", 6, 24, t, "pt"),
                 self.ciclo("Cursor", "term.cursor", ["Bar", "Block", "Underline"], t), self.si_no("Cursor trail (kitty)", "term.estela", t),
                 self.titulo("Prompt"), self.nota("The line where you type commands. Uses starship."), *[self.opcion(n, self.s["term"]["prompt"] == n, lambda n=n: self.poner("term.prompt", n, t), {"Minimal": "~ ›", "Pills": "(~)  (main) ❯", "Arrows": "user ▶ ~ ▶ main ▶", "Two lines": "╭─ ~ ··· ╰─❯", "Hacker": "┌──(you@pc)-[~]", "Hearts": "♥ ~ ♡"}.get(n, "")) for n in PROMPTS]]
@@ -5055,7 +5113,10 @@ class Programa:
         if s["escritorio"] != actual():
             r.append(self.nota(f"You are not in {self.e().nombre} right now: you will see it when you log into it." + (" The Plasma wallpaper has to be set from Plasma." if s["escritorio"] == "kde" and u["fondo"] else ""), "amarillo"))
         r += [self.titulo(""), self.boton("APPLY EVERYTHING", self.aplicar, "Writes the configuration, checks that it is valid and reloads it", True), self.boton("See what will change first", self.ver_plan), self.boton("Save as profile", self.guardar_perfil)]
-        n = len(historial())
+        return r + self.volver_atras()
+
+    def volver_atras(self):
+        r, n = [], len(historial())
         if n:
             def atras():
                 e, er = deshacer_ultimo()
@@ -5071,7 +5132,7 @@ class Programa:
     def ver_plan(self):
         if not any(self.s["usar"].values()):
             return self.di("You haven't changed anything yet")
-        self.ventana = Informe(self, "This is what will be done, in order", [("texto", "· " + o.desc()) for o in self.e().plan(copy.deepcopy(self.s), False)])
+        self.ventana = Informe(self, "This is what will be done, in order", [("texto", "· " + o.desc()) for o in self.plan(False)])
 
     def aplicar(self):
         if not any(self.s["usar"].values()):
@@ -5093,11 +5154,11 @@ class Programa:
             self.L = L
         prog(0, 1, "Preparing the wallpaper")
         try:
-            ops = self.e().plan(copy.deepcopy(self.s))
+            ops = self.plan()
         except Exception as ex:
             self.ventana = Informe(self, "I couldn't prepare it", [("rojo", str(ex)[:600] or type(ex).__name__), ("texto", "Nothing has been changed.")])
             return
-        inf = ejecutar(ops, f"{self.e().nombre}: {self.s['estilo'] or self.s['paleta_nombre']}", prog)
+        inf = ejecutar(ops, f"{self.e().nombre if self.NOMBRE == 'customize' else self.NOMBRE}: {self.s['estilo'] or self.s['paleta_nombre']}", prog)
         self.mostrar_informe(inf)
         self.mtime = 0
         termios.tcflush(0, termios.TCIFLUSH)      # un Enter mantenido no debe aplicar otra vez
@@ -5110,7 +5171,7 @@ class Programa:
             return
         L = [("verde", f"✔ {len(ok)} changes made in {self.e().nombre}.")]
         L.append(("texto", "You can already see it on your screen." if self.e().activo else f"You will see it when you log into {self.e().nombre}."))
-        if self.e().activo and self.s["usar"]["anim"]:
+        if self.e().activo and self.s["usar"].get("anim"):
             L.append(("tenue", "Open and close a window to see the animation."))
         if ma:
             L += [("texto", ""), ("rojo", "This couldn't be done:")] + [("rojo", "✘ " + t) for t in ma]
@@ -5123,11 +5184,11 @@ class Programa:
     def entrar(self):
         self.viejo = termios.tcgetattr(0)
         tty.setraw(0)
-        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b]2;customize\x07")
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b]2;" + self.NOMBRE + "\x07")
         sys.stdout.flush()
         self.L = None
         if self.hd is None:
-            self.hd = VistaHD(self.despertar) if VistaHD.vale() else False
+            self.hd = self.VISTA(self.despertar) if VistaHD.vale() else False
 
     def despertar(self):
         try:
@@ -5211,14 +5272,13 @@ class Programa:
             return self.enviar(L)
         # cabecera
         L.rect(0, 0, W, 1, U["panel"])
-        x = L.degradado(2, 0, "✦ customize", U["acento"], U["acento2"])
+        x = L.degradado(2, 0, "✦ " + self.NOMBRE, U["acento"], U["acento2"])
         der = f"{self.e().nombre} "
         L.t(W - ancho(der) - 1, 0, der, U["texto"])
         lado = 24 if W >= 104 else 0
         if lado:
             for j in range(1, H):
                 L.rect(0, j, lado, 1, mezcla(U["fondo"], U["panel"], .45))
-            sec = [None, None, "colores", "fondo", "ventanas", "blur", "anim", "widgets", "atajos", "aspecto", "terminal", "extra", None]
             sep = 2 if H >= 32 else 1
             for i, n in enumerate(self.PASOS):
                 y = 2 + i * sep
@@ -5229,7 +5289,7 @@ class Programa:
                     L.rect(0, y, lado, 1, U["panel"])
                     L.t(0, y, "▌", U["acento"])
                 L.t(2, y, f"{i + 1:>2} {n}", U["acento"] if a else U["texto"], at="1" if a else "")
-                if sec[i] and self.s["usar"][sec[i]]:
+                if self.SEC[i] and self.s["usar"][self.SEC[i]]:
                     L.t(lado - 3, y, "●", U["verde"])
                 self.zona(0, y, lado, 1, lambda i=i: self.ir(i))
             y0 = 2
@@ -5247,13 +5307,6 @@ class Programa:
         if util and its[self.sel].get("previa"):
             s2 = copy.deepcopy(self.s)
             its[self.sel]["previa"](s2)
-        if self.creador and self.paso == 7 and s2["widgets"]:       # el widget solo, en el centro y en grande
-            w = {**s2["widgets"][self.fw], "ancla": "centro", "x": 0, "y": 0, "escala": 100}
-            (a, b), (sw, sh) = tam_widget(w), pantalla()
-            w["escala"] = max(20, min(400, int(100 * min(sw * .62 / a, sh * .8 / b))))
-            s2 = {**s2, "widgets": [w], "efecto": ""}
-        modo = {1: "estilo", 5: "blur", 7: "widgets"}.get(self.paso, "")
-        vista.elegido = self.fw if self.paso == 7 and not self.creador else -1
         if libre >= 84:
             pw = max(38, min(110, int(libre * .5) - 2))
             ph = min((H - 6) * 2, self.alto(pw))
@@ -5266,35 +5319,13 @@ class Programa:
         else:
             pw, cw, ch, cy = 0, libre - 4, H - y0 - 3, y0
         if pw:
-            t = 1.0
-            if self.anim_t0 and s2["anim"]["estilo"] != "No animations":
-                t = (time.time() - self.anim_t0) / (.65 * 100 / max(25, s2["anim"]["vel"]))
-                if t >= 1:
-                    t, self.anim_t0 = 1.0, 0
-            clave = (json.dumps([s2[x] for x in s2 if x not in ("atajos", "extra", "carpetas")]), modo, pw, ph, vista.elegido, str(SALIDAS))
-            if self.hd:
-                mhd = {1: "estilo", 2: "estilo", 3: "fondo", 5: "blur", 7: "widgets", 10: "terminal"}.get(self.paso, "")
-                cw_, ch_ = self.hd.celda() or (8, 16)
-                an_ = min(1100, round(pw * cw_))
-                self.hd.pedir((clave, mhd, round(t, 3)), (copy.deepcopy(s2), an_, round(an_ * (ph // 2 * ch_) / (pw * cw_)), mhd, max(.02, t)))
-                for j in range(ph // 2):
-                    for i in range(pw):
-                        L.c[py + j][px + i] = (" ", U["texto"], None, "")
-                self.sitio = (px, py, pw, ph // 2)
-            else:
-                base = self.miniatura(s2, pw, ph)
-                if t < 1 or getattr(self, "_v", (None,))[0] != (clave, id(base)):
-                    self._v = ((clave, id(base)) if t >= 1 else None, vista(s2, base, pw, ph, modo, max(.02, t)))
-                pix, textos = self._v[1]
-                L.pixeles(px, py, pix)
-                for tx, ty, te, co in textos:
-                    L.t(px + int(tx - ancho(te) / 2 + .5), py + int(ty // 2), te, hexa(co), at="1")
+            self.previa(L, U, s2, px, py, pw, ph)
             if libre >= 84 and py + ph // 2 + 4 < H:
                 yy = py + ph // 2 + 1
                 for i, c in enumerate(ansi16(s2["paleta"])):
                     L.rect(px + i % 8 * 3, yy + i // 8, 3, 1, c)
                 L.t(px + 26, yy, cortar(s2["paleta_nombre"] if s2 is self.s else "Preview", pw - 26), U["texto"])
-                L.t(px + 26, yy + 1, cortar((s2["fondo"]["estilo"] if s2["fondo"]["tipo"] == "generado" else os.path.basename(s2["fondo"]["ruta"])) or "", pw - 26), U["tenue"])
+                L.t(px + 26, yy + 1, cortar(self.nombre_fondo(s2) or "", pw - 26), U["tenue"])
         self.lista(L, U, its, lado + 2, cy, cw, ch)
         # pie
         L.rect(0, H - 1, W, 1, U["panel"])
@@ -5319,6 +5350,47 @@ class Programa:
             self.zonas = []
             self.ventana.dibujar(L, U)
         self.enviar(L)
+
+    def previa(self, L, U, s2, px, py, pw, ph):
+        """La miniatura, en px,py con pw celdas de ancho y ph medias celdas de alto."""
+        if self.creador and self.paso == 7 and s2["widgets"]:       # el widget solo, en el centro y en grande
+            w = {**s2["widgets"][self.fw], "ancla": "centro", "x": 0, "y": 0, "escala": 100}
+            (a, b), (sw, sh) = tam_widget(w), pantalla()
+            w["escala"] = max(20, min(400, int(100 * min(sw * .62 / a, sh * .8 / b))))
+            s2 = {**s2, "widgets": [w], "efecto": ""}
+        modo = {1: "estilo", 5: "blur", 7: "widgets"}.get(self.paso, "")
+        vista.elegido = self.fw if self.paso == 7 and not self.creador else -1
+        t = 1.0
+        if self.anim_t0 and s2["anim"]["estilo"] != "No animations":
+            t = (time.time() - self.anim_t0) / (.65 * 100 / max(25, s2["anim"]["vel"]))
+            if t >= 1:
+                t, self.anim_t0 = 1.0, 0
+        clave = (json.dumps([s2[x] for x in s2 if x not in ("atajos", "extra", "carpetas")]), modo, pw, ph, vista.elegido, str(SALIDAS))
+        if self.hd:
+            mhd = {1: "estilo", 2: "estilo", 3: "fondo", 5: "blur", 7: "widgets", 10: "terminal"}.get(self.paso, "")
+            cw_, ch_ = self.hd.celda() or (8, 16)
+            an_ = min(1100, round(pw * cw_))
+            self.hd.pedir((clave, mhd, round(t, 3)), (copy.deepcopy(s2), an_, round(an_ * (ph // 2 * ch_) / (pw * cw_)), mhd, max(.02, t)))
+            self.sitio_imagen(L, U, px, py, pw, ph)
+        else:
+            base = self.miniatura(s2, pw, ph)
+            if t < 1 or getattr(self, "_v", (None,))[0] != (clave, id(base)):
+                self._v = ((clave, id(base)) if t >= 1 else None, vista(s2, base, pw, ph, modo, max(.02, t)))
+            pix, textos = self._v[1]
+            L.pixeles(px, py, pix)
+            for tx, ty, te, co in textos:
+                L.t(px + int(tx - ancho(te) / 2 + .5), py + int(ty // 2), te, hexa(co), at="1")
+
+    def sitio_imagen(self, L, U, px, py, pw, ph):
+        """Deja libres las celdas donde irá la imagen de verdad."""
+        for j in range(ph // 2):
+            for i in range(pw):
+                L.c[py + j][px + i] = (" ", U["texto"], None, "")
+        self.sitio = (px, py, pw, ph // 2)
+
+    @staticmethod
+    def nombre_fondo(s):
+        return s["fondo"]["estilo"] if s["fondo"]["tipo"] == "generado" else os.path.basename(s["fondo"]["ruta"])
 
     def enviar(self, L):
         antes = self.L if self.L and (self.L.w, self.L.h) == (L.w, L.h) else None
@@ -5460,7 +5532,7 @@ class Programa:
             n = util.index(self.sel) if self.sel in util else 0
             n = {"arriba": n - 1, "k": n - 1, "abajo": n + 1, "j": n + 1, "repag": n - 10, "avpag": n + 10, "inicio": 0, "fin": len(util) - 1}[k]
             self.sel = util[max(0, min(len(util) - 1, n))]
-            if self.paso in (1, 6) and its[self.sel].get("previa"):
+            if self.paso in self.PASOS_ANIM and its[self.sel].get("previa"):
                 self.anim_t0 = time.time()
         elif k in ("izquierda", "derecha", "Mizquierda", "Mderecha"):
             d = 1 if "der" in k else -1
@@ -5482,12 +5554,11 @@ class Programa:
         elif k == "mtab":
             self.ir(self.paso - 1)
         elif k == "a":
-            self.ir(12)
+            self.ir(len(self.PASOS) - 1)
             self.sel = next(i for i, x in enumerate(self.items()) if x.get("t") == "APPLY EVERYTHING")
         elif k == "s":
             self.recordar(None)
-            poner_sorpresa(self.s, self.conservar)
-            self.anim_t0 = time.time()
+            self.sorpresa()
             self.di("Style invented. Another s = a different one · z = back to the previous one")
         elif k in ("z", "ctrl+z"):
             if self.atras:
@@ -5495,14 +5566,14 @@ class Programa:
                 self.ult_cambio = (None, 0)
                 self.di("Undone")
             else:
-                self.di("Nothing to undo here. What is already applied is undone in step 13")
+                self.di("Nothing to undo here. What is already applied is undone in the last step")
         elif k == "g":
             self.guardar_perfil()
         elif k == "?":
             self.ventana = Informe(self, "How to use it", [("texto", t) for t in (
                 "↑ ↓           move through the options", "← →           change a value (with Shift, faster)", "Enter         choose, or type an exact value", "Tab           next step (Shift+Tab, previous)", "Del           remove a widget, a shortcut or a profile",
                 "a             go to Apply", "s             invent a surprise style", "z             undo the last change", "g             save as profile", "q             quit", "",
-                "The mouse works too: click, drag the bars, and scroll.", "Nothing changes on your desktop until you press APPLY EVERYTHING.", "What you applied can always be undone from the last step.", "", "Outside of here: customize --help")])
+                "The mouse works too: click, drag the bars, and scroll.", "Nothing changes for real until you press APPLY EVERYTHING.", "What you applied can always be undone from the last step.", "", "Outside of here: customize --help")])
         elif k == "esc" and self.creador:
             self.creador, self.sel, self.scroll = False, 0, 0
         elif k in ("q", "esc", "ctrl+c"):
@@ -5534,7 +5605,7 @@ class Programa:
         try:
             while self.vivo:
                 self.dibujar()
-                espera = .03 if self.anim_t0 else .08 if buf else 1.5 if self.paso == 7 else 8 if self.aviso else None
+                espera = .03 if self.anim_t0 else .08 if buf else 1.5 if self.paso == self.PASO_W else 8 if self.aviso else None
                 r, _, _ = select.select([0, self.despierta_r], [], [], espera)
                 if self.despierta_r in r:
                     os.read(self.despierta_r, 4096)
@@ -5555,11 +5626,1377 @@ class Programa:
                     self.tecla("esc")
                 if self.aviso and time.time() - self.t_aviso > 7:
                     self.aviso = ""
-                if self.paso == 7:
+                if self.paso == self.PASO_W:
                     self.sincronizar()
         finally:
             self.guardar()
             self.salir()
+
+
+# ───────────────────────────── MyTerminal ─────────────────────────────
+# customize --MT: un programa aparte, solo para la terminal, con la misma interfaz.
+# Guarda lo suyo en myterminal/ y se lee siempre después de lo que pone customize.
+
+MT = MIO + "/myterminal"
+MT_SECCIONES = {"colores": "Colors", "letra": "Font", "ventana": "Window", "fondo": "Background picture", "cursor": "Cursor and behavior", "prompt": "Prompt",
+                "saludo": "Welcome", "shell": "Commands", "teclas": "Keys"}
+MT_CURSORES = ["Bar", "Block", "Underline"]
+MT_PESTANAS = {"": "(unchanged)", "powerline": "Arrows", "slant": "Slants", "round": "Round", "separator": "Lines", "fade": "Fade", "hidden": "Hidden"}
+
+# Adornos de cada forma: (el que abre o sigue, el que cierra)
+MT_FORMAS = {"Plain": ("", ""), "Pills": ("\ue0b6", "\ue0b4"), "Blocks": ("", ""), "Arrows": ("\ue0b0", "\ue0b2"), "Slants": ("\ue0bc", "\ue0ba"), "Waves": ("\ue0b4", "\ue0b6"),
+             "Flames": ("\ue0c0", "\ue0c2"), "Brackets": ("[", "]"), "Angles": ("‹", "›")}
+MT_CADENA = ("Arrows", "Slants", "Waves", "Flames")       # las piezas van pegadas y cada una sigue a la anterior
+MT_SIMBOLOS = ["❯", "›", "$", "»", "λ", "▶", "➜", "→", "♥", "♡", "★", "⚡", "●", "∴", "🚀", "🐱", "👻", "🌙"]
+MT_PIEZAS = {
+    # tipo: (nombre, módulos de starship [(módulo, lo que enseña, ajustes)], ejemplo)
+    "carpeta": ("Folder", [("directory", "$path$read_only", {"read_only": " \uf023"})], "~/projects/web"),
+    "rama": ("Git branch", [("git_branch", "$symbol$branch", {"symbol": "\ue0a0 "})], "\ue0a0 main"),
+    "estado": ("Git changes", [("git_status", "$all_status$ahead_behind", {})], "!2 ?1"),
+    "usuario": ("Your user", [("username", "$user", {"show_always": True})], "me"),
+    "equipo": ("Computer name", [("hostname", "$hostname", {"ssh_only": False})], "pc"),
+    "sistema": ("Distro logo", [("os", "$symbol", {"disabled": False})], "\uf17c"),
+    "lenguajes": ("Language of the project", [(m, "$symbol$version", {"symbol": i, "version_format": " $raw"}) for m, i in (
+        ("python", "\ue73c"), ("nodejs", "\ue718"), ("rust", "\ue7a8"), ("golang", "\ue627"), ("java", "\ue738"), ("php", "\ue73d"), ("ruby", "\ue739"), ("lua", "\ue620"), ("c", "\ue61e"))], "\ue718 24.1"),
+    "duracion": ("How long it took", [("cmd_duration", "$duration", {"min_time": 2000})], "3s"),
+    "hora": ("Time", [("time", "$time", {"disabled": False, "time_format": "%H:%M"})], "21:07"),
+    "bateria": ("Battery", [("battery", "$symbol$percentage", {"display": [{"threshold": 100}]})], "80%"),
+    "ram": ("Memory in use", [("memory_usage", "$ram_pct", {"disabled": False, "threshold": -1})], "42%"),
+    "tareas": ("Background jobs", [("jobs", "$symbol$number", {"symbol": "✦", "number_threshold": 1})], "✦1"),
+    "fallo": ("Error code", [("status", "$symbol$status", {"disabled": False, "symbol": "✘ "})], "✘ 1"),
+    "shell": ("Shell in use", [("shell", "$indicator", {"disabled": False})], "fish"),
+    "texto": ("A text or symbol of mine", [], ""),
+}
+MT_DISTROS = {"Arch": "\uf303", "Ubuntu": "\uf31b", "Debian": "\uf306", "Fedora": "\uf30a", "Manjaro": "\uf312", "Mint": "\uf30e", "NixOS": "\uf313", "openSUSE": "\uf314", "Pop": "\uf32a",
+              "EndeavourOS": "\uf322", "Gentoo": "\uf30d", "Void": "\uf32e", "Alpine": "\uf300", "Kali": "\uf327", "Linux": "\uf17c"}
+
+
+def trozo_prompt(t, color="acento", lado="left", texto=""):
+    return {"t": t, "color": color, "lado": lado, "texto": texto}
+
+
+def _pr(forma, simbolo, piezas, lineas=1, marco=False, relleno=" ", aire=False, simbolo_color="acento", largo=3):
+    return {"forma": forma, "simbolo": simbolo, "simbolo_color": simbolo_color, "lineas": lineas, "marco": marco, "relleno": relleno, "aire": aire, "largo": largo, "piezas": [trozo_prompt(*x) for x in piezas]}
+
+
+MT_PROMPTS = {
+    "Minimal": _pr("Plain", "›", [("carpeta",), ("rama", "tenue")], simbolo_color="acento2"),
+    "Pills": _pr("Pills", "❯", [("carpeta",), ("rama", "acento2"), ("estado", "amarillo"), ("lenguajes", "acento3"), ("duracion", "tenue")], 2, aire=True),
+    "Arrows": _pr("Arrows", "❯", [("usuario",), ("carpeta", "acento2"), ("rama", "acento3"), ("estado", "amarillo")]),
+    "Rainbow": _pr("Waves", "➜", [("sistema", "rojo"), ("usuario", "amarillo"), ("carpeta", "verde"), ("rama", "cian"), ("lenguajes", "azul"), ("hora", "magenta")], 2, aire=True),
+    "Two lines": _pr("Plain", "❯", [("carpeta",), ("rama", "acento2"), ("estado", "amarillo"), ("duracion", "tenue", "right"), ("hora", "tenue", "right")], 2, True, "·", True),
+    "Hacker": _pr("Brackets", "$", [("usuario", "acento2"), ("equipo", "acento2"), ("carpeta", "texto"), ("rama", "acento")], 2, True),
+    "Hearts": _pr("Plain", "♡", [("texto", "acento", "left", "♥"), ("carpeta",), ("rama", "acento2")], simbolo_color="acento3"),
+    "Slants": _pr("Slants", "»", [("sistema", "acento3"), ("carpeta", "acento"), ("rama", "acento2"), ("lenguajes", "acento3")]),
+    "Flames": _pr("Flames", "▶", [("usuario", "rojo"), ("carpeta", "amarillo"), ("rama", "acento")], 2, aire=True, simbolo_color="rojo"),
+    "Developer": _pr("Pills", "λ", [("carpeta",), ("rama", "acento2"), ("estado", "amarillo"), ("lenguajes", "verde"), ("tareas", "magenta"), ("fallo", "rojo", "right"), ("duracion", "tenue", "right"), ("hora", "tenue", "right")], 2, True, "─", True),
+    "Control panel": _pr("Blocks", "▶", [("sistema", "acento3"), ("usuario", "acento"), ("carpeta", "acento2"), ("rama", "verde"), ("ram", "azul", "right"), ("bateria", "verde", "right"), ("hora", "acento", "right")], 2, relleno=" ", aire=True),
+    "Zen": _pr("Plain", "●", []),
+}
+
+# ── La bienvenida ──
+_L5 = """A01110100011111110001 10001;B11110100011111010001 11110;C01111100001000010000 01111;D11110100011000110001 11110;E11111100001111010000 11111;F11111100001111010000 10000;G01111100001001110001 01111;H10001100011111110001 10001
+I11111001000010000100 11111;J00111000100001010010 01100;K10001100101110010010 10001;L10000100001000010000 11111;M10001110111010110001 10001;N10001110011010110011 10001;O01110100011000110001 01110;P11110100011111010000 10000
+Q01110100011010110010 01101;R11110100011111010010 10001;S01111100000111000001 11110;T11111001000010000100 00100;U10001100011000110001 01110;V10001100011000101010 00100;W10001100011010111011 10001;X10001010100010001010 10001
+Y10001010100010000100 00100;Z11111000100010001000 11111;001110100111010111001 01110;100100011000010000100 01110;211110000010111010000 11111;311110000010111000001 11110;410010100101111100010 00010;511111100001111000001 11110
+601110100001111010001 01110;711111000010001000100 00100;801110100010111010001 01110;901110100010111100001 01110;!00100001000010000000 00100;?01110100010011000000 00100;.00000000000000000000 00100;,00000000000000000100 01000
+-00000000001111100000 00000;_00000000000000000000 11111;:00000001000000000100 00000;+00000001000111000100 00000;=00000111110000011111 00000;/00001000100010001000 10000;'00100001000000000000 00000;*10101011101111101110 10101
+#01010111110101011111 01010;$01111101000111000101 11110;%10001000100010001000 10001;&01100100100110110010 01101;(00010001000010000100 00010;)01000001000010000100 01000;<00010001000100000100 00010;>01000001000001000100 01000;@01110101111011110000 01110"""
+MT_LETRAS5 = {}
+for _g in _L5.replace("\n", ";").split(";"):
+    _b = _g[1:].replace(" ", "")
+    MT_LETRAS5[_g[0]] = [[x == "1" for x in _b[i * 5:i * 5 + 5]] for i in range(5)]
+MT_ROTULOS = ["Small", "Blocks", "Wide", "Shadow", "Dots"]
+MT_COLOREADOS = ["Gradient", "Vertical", "Rainbow", "Plain"]
+MT_DIBUJOS = {      # a, b, c: los tres colores principales; t texto; d apagado; r y g m z rojo, amarillo, verde, magenta, azul
+    "Cat": "a.........a|aa.......aa|aca.....aca|aaaaaaaaaaa|aaaaaaaaaaa|attaaaaatta|atdaaaaadta|aaaaacaaaaa|.aaadcdaaa.|..aaaaaaa..",
+    "Ghost": "....aaaa....|..aaaaaaaa..|.aaaaaaaaaa.|.aattaattaa.|.aatdaatdaa.|.aattaattaa.|.aaaaaaaaaa.|.aaaaaaaaaa.|.aaaaaaaaaa.|.aaaaaaaaaa.|.aa.aaaa.aa.|.a...aa...a.",
+    "Invader": "..a.....a..|...a...a...|..aaaaaaa..|.aa.aaa.aa.|aaaaaaaaaaa|a.aaaaaaa.a|a.a.....a.a|...aa.aa...",
+    "Rocket": ".....r.....|....ttt....|...ttttt...|...tbbbt...|...tbzbt...|...tbbbt...|...ttttt...|..attttta..|.aattttaaa.|.aa.ttt.aa.|.a..ddd..a.|....yry....|...yryry...|....yry....|.....y.....|...........",
+    "Skull": "..tttttttt..|.tttttttttt.|tttttttttttt|tt...tt...tt|tt.a.tt.a.tt|tt...tt...tt|tttttttttttt|.ttttddtttt.|..tttttttt..|..t.tt.tt.t.|..tttttttt..|............",
+    "Heart": "..aa...aa..|.aaaa.aaaa.|abtaaaaaaaa|abaaaaaaaaa|aaaaaaaaaaa|.aaaaaaaaa.|..aaaaaaa..|...aaaaa...|....aaa....|.....a.....",
+    "Coffee": "....d..d....|...d..d.....|....d..d....|............|.tttttttt...|.taaaaaatttt|.taaaaaat..t|.taaaaaat..t|.taaaaaatttt|.tttttttt...|..tttttt....|dddddddddd..",
+    "Mushroom": "....aaaa....|..aattaaaa..|.aaattaattaa|.aaaaaaattaa|aattaaaaaaaa|aattaattaaaa|aaaaaattaaaa|..tttttttt..|..tdttttdt..|..tdttttdt..|..tttttttt..|...tttttt...",
+    "Mountains": "...........yyyy.....|..........yyyyyy....|..........yyyyyy....|......tt..yyyyyy....|.....tttt..yyyy.....|....aaaaaa......tt..|...aaaaaaaa....bbbb.|..aaaaaaaaaa..bbbbbb|.aaaaaaaaaaaabbbbbbb|aaaaaaaaaaaaaabbbbbb",
+    "Moon": "....yyyy....|..yyyy...t..|.yyyy.......|.yyy.....d..|yyyy........|yyyy....t...|yyyy........|.yyy........|.yyyy.....y.|..yyyyyyyyy.|....yyyyy...|............",
+}
+MT_INFO = {"sistema": ("\uf17c", "System"), "kernel": ("\uf013", "Kernel"), "equipo": ("\uf109", "Computer"), "escritorio": ("\uf108", "Desktop"), "shell": ("\uf120", "Shell"), "encendido": ("\uf017", "Up for"),
+           "paquetes": ("\uf187", "Packages"), "cpu": ("\uf2db", "CPU"), "ram": ("\uf1c0", "Memory"), "disco": ("\uf0a0", "Disk"), "fecha": ("\uf073", "Today")}
+MT_FRASES = ["Make it yours.", "Small steps, every day.", "It works on my machine.", "Read the error. Then read it again.", "Simple is hard. Do it anyway.", "Future you will thank you for that comment.", "There is no place like ~", "Break it. Learn. Undo.",
+             "Slow is smooth, smooth is fast.", "Done is better than perfect.", "First make it work, then make it pretty.", "Today is a good day to delete code."]
+
+# ── Órdenes útiles: (nombre, qué hacen, para bash y zsh, para fish) ──
+MT_UTILES = {
+    "listas": ("Prettier file lists", "ls, ll, la and lt; with icons if you have eza",
+               'if command -v eza >/dev/null 2>&1; then alias ls="eza --icons=auto --group-directories-first"; alias ll="eza -l --icons=auto --group-directories-first --git"; alias la="eza -la --icons=auto --group-directories-first --git"; alias lt="eza --tree --level=2 --icons=auto"\nelse alias ls="ls --color=auto --group-directories-first"; alias ll="ls -lh"; alias la="ls -lAh"; fi',
+               'if command -q eza\n    alias ls "eza --icons=auto --group-directories-first"\n    alias ll "eza -l --icons=auto --group-directories-first --git"\n    alias la "eza -la --icons=auto --group-directories-first --git"\n    alias lt "eza --tree --level=2 --icons=auto"\nelse\n    alias ls "command ls --color=auto --group-directories-first"\n    alias ll "command ls --color=auto -lh"\n    alias la "command ls --color=auto -lAh"\nend'),
+    "subir": ("Go up quickly", ".. goes up one folder, ... two and .... three", 'alias ..="cd .."; alias ...="cd ../.."; alias ....="cd ../../.."', 'alias .. "cd .."\nalias ... "cd ../.."\nalias .... "cd ../../.."'),
+    "mkcd": ("mkcd", "mkcd name: creates a folder and goes into it", 'mkcd() { mkdir -p -- "$1" && cd -- "$1"; }', "function mkcd\n    mkdir -p -- $argv[1]; and cd -- $argv[1]\nend"),
+    "extraer": ("extract", "extract file: unpacks zip, tar, 7z, rar…", 'extract() { case "$1" in *.zip) unzip "$1";; *.7z) 7z x "$1";; *.rar) unrar x "$1";; *.gz|*.xz|*.bz2|*.zst|*.tar|*.tgz) case "$1" in *.tar*|*.tgz) tar xf "$1";; *.gz) gunzip -k "$1";; *.xz) unxz -k "$1";; *.bz2) bunzip2 -k "$1";; *.zst) unzstd "$1";; esac;; *) echo "I do not know how to unpack: $1" >&2; return 1;; esac; }',
+                'function extract\n    switch $argv[1]\n        case "*.zip"; unzip $argv[1]\n        case "*.7z"; 7z x $argv[1]\n        case "*.rar"; unrar x $argv[1]\n        case "*.tar*" "*.tgz"; tar xf $argv[1]\n        case "*.gz"; gunzip -k $argv[1]\n        case "*.xz"; unxz -k $argv[1]\n        case "*.bz2"; bunzip2 -k $argv[1]\n        case "*.zst"; unzstd $argv[1]\n        case "*"; echo "I do not know how to unpack: $argv[1]" >&2; return 1\n    end\nend'),
+    "cuidado": ("Ask before deleting", "rm, mv and cp ask before removing or overwriting", 'alias rm="rm -I"; alias mv="mv -i"; alias cp="cp -i"', 'alias rm "command rm -I"\nalias mv "command mv -i"\nalias cp "command cp -i"'),
+    "please": ("please", "Repeats the last command with sudo", "alias please='sudo $(fc -ln -1)'", 'function please\n    eval sudo $history[1]\nend'),
+    "bat": ("cat with colors", "Uses bat if you have it", 'command -v bat >/dev/null 2>&1 && alias cat="bat --paging=never --style=plain"', 'command -q bat; and alias cat "bat --paging=never --style=plain"'),
+    "tiempo": ("weather", "weather city: the forecast, from wttr.in", "weather() { curl -s \"https://wttr.in/$(printf '%s' \"$*\" | tr ' ' '+')?1nF\"; }", 'function weather\n    curl -s "https://wttr.in/"(string join + -- $argv)"?1nF"\nend'),
+    "historial": ("Better history", "Longer, without repeats, and the arrows search what you started typing (bash and zsh; fish already does it)",
+                  'if [ -n "$BASH_VERSION" ]; then HISTCONTROL=ignoreboth:erasedups; HISTSIZE=50000; HISTFILESIZE=100000; shopt -s histappend; bind \'"\\e[A": history-search-backward\' 2>/dev/null; bind \'"\\e[B": history-search-forward\' 2>/dev/null; bind "set completion-ignore-case on" 2>/dev/null\nelif [ -n "$ZSH_VERSION" ]; then HISTSIZE=50000; SAVEHIST=50000; HISTFILE="${HISTFILE:-$HOME/.zsh_history}"; setopt HIST_IGNORE_ALL_DUPS SHARE_HISTORY; bindkey "^[[A" history-beginning-search-backward; bindkey "^[[B" history-beginning-search-forward; fi', ""),
+}
+
+# ── Atajos dentro de la terminal: (nombre, kitty, ghostty, alacritty) ──
+MT_ACCIONES = {
+    "copiar": ("Copy", "copy_to_clipboard", "copy_to_clipboard", "Copy"), "pegar": ("Paste", "paste_from_clipboard", "paste_from_clipboard", "Paste"),
+    "pestana": ("New tab", "new_tab", "new_tab", None), "siguiente": ("Next tab", "next_tab", "next_tab", None), "anterior": ("Previous tab", "previous_tab", "previous_tab", None),
+    "lado": ("Split: one beside the other", "launch --location=vsplit --cwd=current", "new_split:right", None), "abajo": ("Split: one below the other", "launch --location=hsplit --cwd=current", "new_split:down", None),
+    "otra": ("Go to the next split", "next_window", "goto_split:next", None), "cerrar": ("Close this split or tab", "close_window", "close_surface", None),
+    "ventana": ("New window", "new_os_window", "new_window", "CreateNewWindow"), "completa": ("Fullscreen", "toggle_fullscreen", "toggle_fullscreen", "ToggleFullscreen"),
+    "mas": ("Bigger text", "change_font_size all +1", "increase_font_size:1", "IncreaseFontSize"), "menos": ("Smaller text", "change_font_size all -1", "decrease_font_size:1", "DecreaseFontSize"),
+    "normal": ("Normal text size", "change_font_size all 0", "reset_font_size", "ResetFontSize"), "limpiar": ("Clear everything", "clear_terminal reset active", "clear_screen", "ClearHistory"),
+    "orden": ("Type a command of mine…", "", "", ""),
+}
+
+
+def _t(mods, tecla, accion, orden=""):
+    return {"mods": mods.split("+"), "tecla": tecla, "accion": accion, "orden": orden}
+
+
+MT_TECLAS = [_t("ctrl+shift", "enter", "lado"), _t("ctrl+shift", "o", "abajo"), _t("ctrl+shift", "tab", "otra"), _t("ctrl+shift", "t", "pestana"), _t("ctrl", "+", "mas"), _t("ctrl", "-", "menos"), _t("ctrl", "0", "normal"), _t("ctrl+shift", "k", "limpiar")]
+
+
+def mt_estado(esc):
+    """Lo que se elige en MyTerminal. Nada se toca hasta que su sección está en «usar»."""
+    return {
+        "escritorio": esc, "estilo": "", "usar": dict.fromkeys(MT_SECCIONES, False), "paleta_nombre": "Catppuccin Mocha", "paleta": dict(PALETAS["Catppuccin Mocha"]), "ansi": {},
+        "letra": {"mono": "", "tam": 11, "alto": 100, "ancho": 100, "ligaduras": True},
+        "vent": {"opacidad": 90, "blur": False, "margen": 14, "marco": True, "cols": 0, "filas": 0, "pestanas": "", "pest_abajo": True, "apagar": 100},
+        "fondo": {"tipo": "ninguno", "estilo": "Waves", "semilla": 1, "ruta": "", "filtro": "None", "tinte": 80},
+        "cur": {"forma": "Bar", "parpadeo": True, "estela": 0, "grosor": 2, "campana": "None", "historial": 10000, "copiar": False},
+        "prompt": copy.deepcopy(MT_PROMPTS["Pills"]),
+        "saludo": {"tipo": "None", "texto": "hello", "rotulo": "Small", "dibujo": "Cat", "tam": 1, "ruta": "", "ancho": 34, "color": "Gradient", "hola": False, "info": False, "filas": ["sistema", "kernel", "encendido", "ram", "disco"],
+                   "iconos": True, "barra": False, "frase": False, "frases": "", "nota": "", "limpiar": True},
+        "shell": {"cual": "", "colores": True, "utiles": ["listas", "subir", "mkcd"], "alias": []},
+        "teclas": [],
+    }
+
+
+MT_ESTILOS = {
+    # nombre: (descripción, paleta, letra, ventana, fondo, cursor, prompt, saludo)
+    "Neon": ("cyberpunk city and a glowing name", "Cyberpunk", {}, dict(opacidad=88, margen=16, pestanas="slant"), dict(tipo="generado", estilo="City", semilla=7, tinte=82), dict(forma="Bar", estela=2), "Arrows", dict(tipo="Big text", texto="neon", rotulo="Shadow", info=False, barra=True)),
+    "Hacker": ("green on black, falling code", "Hacker", {}, dict(opacidad=92, margen=10, pestanas="separator"), dict(tipo="generado", estilo="Code rain", semilla=3, tinte=86), dict(forma="Block", estela=0), "Hacker", dict(tipo="Drawing", dibujo="Skull", info=True)),
+    "Glass": ("almost invisible, soft and round", "Tokyo Night", {}, dict(opacidad=62, blur=True, margen=22, pestanas="round"), dict(tipo="ninguno"), dict(forma="Bar", estela=2), "Pills", dict(tipo="None", hola=True)),
+    "Minimal": ("only what you need", "Nord", {}, dict(opacidad=100, margen=18, pestanas="hidden"), dict(tipo="ninguno"), dict(forma="Bar", estela=0, parpadeo=False), "Minimal", dict(tipo="None", hola=False, limpiar=True)),
+    "Kawaii": ("pink, hearts and a cat", "Sakura", {}, dict(opacidad=90, margen=20, pestanas="round"), dict(tipo="ninguno"), dict(forma="Underline", estela=2), "Hearts", dict(tipo="Drawing", dibujo="Cat", hola=True, info=True, frase=True)),
+    "Synthwave": ("eighties sun behind the text", "Synthwave", {}, dict(opacidad=100, margen=18, pestanas="slant"), dict(tipo="generado", estilo="Retro sun", semilla=5, tinte=74), dict(forma="Block", estela=1), "Slants", dict(tipo="Big text", texto="1984", rotulo="Wide", color="Vertical")),
+    "Arcade": ("pixels, invaders and colors", "Dracula", {}, dict(opacidad=100, margen=12, pestanas="powerline"), dict(tipo="ninguno"), dict(forma="Block", estela=0), "Rainbow", dict(tipo="Drawing", dibujo="Invader", tam=2, info=True, barra=True)),
+    "Space": ("a galaxy and a rocket", "Galaxy", {}, dict(opacidad=100, margen=16, pestanas="fade"), dict(tipo="generado", estilo="Galaxy", semilla=9, tinte=70), dict(forma="Bar", estela=3), "Two lines", dict(tipo="Drawing", dibujo="Rocket", info=True)),
+    "Forest": ("calm greens and mountains", "Forest", {}, dict(opacidad=94, margen=18, pestanas="round"), dict(tipo="ninguno"), dict(forma="Bar", estela=1), "Two lines", dict(tipo="Drawing", dibujo="Mountains", hola=True)),
+    "Vampire": ("black, blood and a ghost", "Vampire", {}, dict(opacidad=90, margen=16, pestanas="slant"), dict(tipo="ninguno"), dict(forma="Block", estela=2), "Flames", dict(tipo="Drawing", dibujo="Ghost", info=True, frase=True)),
+    "Ocean": ("deep blue with ribbons", "Ocean", {}, dict(opacidad=92, margen=18, pestanas="round"), dict(tipo="generado", estilo="Ribbons", semilla=4, tinte=80), dict(forma="Bar", estela=2), "Pills", dict(tipo="None", hola=True, barra=True)),
+    "Coffee": ("warm browns to work for hours", "Coffee", {}, dict(opacidad=100, margen=22, pestanas="separator"), dict(tipo="ninguno"), dict(forma="Bar", estela=0), "Two lines", dict(tipo="Drawing", dibujo="Coffee", hola=True, frase=True)),
+    "Developer": ("everything about your project at a glance", "Catppuccin Mocha", {}, dict(opacidad=96, margen=10, pestanas="powerline"), dict(tipo="ninguno"), dict(forma="Bar", estela=1), "Developer", dict(tipo="None", info=True)),
+    "Paper": ("light, clean, like a notebook", "Paper (light)", {}, dict(opacidad=100, margen=26, pestanas="separator"), dict(tipo="ninguno"), dict(forma="Underline", estela=0), "Minimal", dict(tipo="None", hola=True)),
+}
+
+
+def mt_poner_estilo(s, n):
+    _, pal, letra, vent, fondo, cur, pr, sal = MT_ESTILOS[n]
+    base = mt_estado(s["escritorio"])
+    s.update(estilo=n, paleta_nombre=pal, paleta=dict(PALETAS[pal]), ansi={})
+    s["letra"].update(letra)
+    s["vent"].update({"blur": False, **vent})
+    s["fondo"].update(ruta="", filtro="None", **fondo)
+    s["cur"].update({"parpadeo": True, **cur})
+    s["prompt"] = copy.deepcopy(MT_PROMPTS[pr])
+    s["saludo"] = {**base["saludo"], "nota": s["saludo"]["nota"], "frases": s["saludo"]["frases"], **sal}
+    for k in ("colores", "ventana", "fondo", "cursor", "prompt", "saludo", "shell"):
+        s["usar"][k] = True
+
+
+def mt_sorpresa(s, rng=random):
+    """Una terminal que no existía."""
+    s.update(estilo="Surprise", paleta=paleta_azar(rng), paleta_nombre="Invented", ansi={})
+    con = rng.random() < .55
+    s["vent"].update(opacidad=rng.choice([100, 95, 88, 78]), blur=rng.random() < .5, margen=rng.randint(6, 28), pestanas=rng.choice(list(MT_PESTANAS)[1:-1]))
+    s["fondo"].update(tipo="generado" if con else "ninguno", estilo=rng.choice(list(GENERADORES)), semilla=rng.randint(1, 999), filtro="None", tinte=rng.randint(72, 88))
+    s["cur"].update(forma=rng.choice(MT_CURSORES), estela=rng.choice([0, 1, 2, 3]), parpadeo=rng.random() < .6)
+    p = copy.deepcopy(rng.choice([v for k, v in MT_PROMPTS.items() if v["piezas"]]))
+    p.update(forma=rng.choice(list(MT_FORMAS)), simbolo=rng.choice(MT_SIMBOLOS), simbolo_color=rng.choice(["acento", "acento2", "acento3"]))
+    for q in p["piezas"]:
+        if q["color"] != "tenue":
+            q["color"] = rng.choice(["acento", "acento2", "acento3", "verde", "azul", "magenta", "cian"])
+    s["prompt"] = p
+    s["saludo"].update(tipo=rng.choice(["None", "Big text", "Drawing", "Drawing"]), rotulo=rng.choice(MT_ROTULOS), dibujo=rng.choice(list(MT_DIBUJOS)), tam=1, color=rng.choice(MT_COLOREADOS), info=rng.random() < .6, hola=rng.random() < .4,
+                       barra=rng.random() < .4, frase=rng.random() < .4, limpiar=True)
+    for k in ("colores", "ventana", "fondo", "cursor", "prompt", "saludo", "shell"):
+        s["usar"][k] = True
+
+
+def mt_ansi(s):
+    """Los 16 colores, con los que hayas cambiado a mano."""
+    return [s["ansi"].get(str(i), c) for i, c in enumerate(ansi16(s["paleta"]))]
+
+
+# ── Prompt: las mismas piezas sirven para starship y para la vista previa ──
+
+def _pieza_prompt(cont, c, forma, lado, primera, p):
+    """[(texto, color, fondo, negrita)]; «prev» es el fondo de lo anterior, que solo se sabe al dibujar."""
+    a, b = MT_FORMAS[forma]
+    so = encima(c)
+    if forma in MT_CADENA:
+        if lado == "right":
+            return [(b, c, "prev", False), (f" {cont} ", so, c, True)]
+        return ([] if primera else [(a, "prev", c, False)]) + [(f" {cont} ", so, c, True)]
+    if forma == "Pills":
+        return [(a, c, None, False), (cont, so, c, True), (b, c, None, False), (" ", None, None, False)]
+    if forma == "Blocks":
+        return [(f" {cont} ", so, c, True)]
+    if forma in ("Brackets", "Angles"):
+        return [(a, p["tenue"], None, False), (cont, c, None, True), (b, p["tenue"], None, False), (" ", None, None, False)]
+    return [(cont, c, None, True), (" ", None, None, False)]
+
+
+def _lados(pr):
+    return [q for q in pr["piezas"] if q["lado"] != "right"], [q for q in pr["piezas"] if q["lado"] == "right"]
+
+
+def _cierre(pr, izq):
+    if not izq:
+        return []
+    return [(MT_FORMAS[pr["forma"]][0], "prev", None, False), (" ", None, None, False)] if pr["forma"] in MT_CADENA else [(" ", None, None, False)] if pr["forma"] == "Blocks" else []
+
+
+def _esc(t):
+    return re.sub(r"([\\$\[\]()])", r"\\\1", t)
+
+
+def mt_starship(s):
+    p, pr = s["paleta"], s["prompt"]
+    T = lambda v: json.dumps(v, ensure_ascii=False)
+    def grupo(t, c, f, n):
+        est = " ".join(x for x in ("bold" if n else "", f"fg:{'prev_bg' if c == 'prev' else c}" if c else "", f"bg:{'prev_bg' if f == 'prev' else f}" if f else "") if x)
+        return f"[{t}]({est})" if est else t
+    # corchetes y demás signos de adorno, escapados; lo que va dentro lleva las variables de starship
+    def pieza_(cont, q, prim):
+        return "".join(grupo(_esc(t) if t in MT_FORMAS[pr["forma"]] else t, c, f, n) for t, c, f, n in _pieza_prompt(cont, p[q["color"]], pr["forma"], q["lado"], prim, p))
+    izq, der = _lados(pr)
+    mod, fmt = {}, {"left": "", "right": ""}
+    for lado, qs_ in (("left", izq), ("right", der)):
+        for i, q in enumerate(qs_):
+            if q["t"] == "texto":
+                fmt[lado] += pieza_(_esc(q["texto"]), q, i == 0) if q["texto"] else ""
+                continue
+            for m, cont, aj in MT_PIEZAS[q["t"]][1]:
+                dentro = pieza_(cont, q, i == 0)
+                mod[m] = {"format": f"({dentro})" if q["t"] == "estado" else dentro, **aj}
+                fmt[lado] += "$" + m
+    if "directory" in mod:
+        mod["directory"].update(truncation_length=pr["largo"], truncation_symbol="…/", truncate_to_repo=False)
+    g = lambda t: grupo(t, p["tenue"], None, False)
+    fila = (g("╭─") if pr["marco"] and pr["lineas"] == 2 else "") + fmt["left"] + "".join(grupo(t, c, f, n) for t, c, f, n in _cierre(pr, izq))
+    k = ["# Generated by customize --MT", "add_newline = " + ("true" if pr["aire"] else "false"), "command_timeout = 1000"]
+    if pr["lineas"] == 2:
+        fila += ("$fill " + fmt["right"] if der else "") + "$line_break" + (g("╰─") if pr["marco"] else "") + "$character"
+    else:
+        fila += "$character"
+        if der:
+            k.append("right_format = " + T(fmt["right"]))
+    k.insert(1, "format = " + T(fila))
+    if der and pr["lineas"] == 2:
+        k += ["[fill]", "symbol = " + T(pr["relleno"] or " "), f"style = \"{p['tenue']}\""]
+    sim = _esc(pr["simbolo"] or "❯")
+    k += ["[character]", "success_symbol = " + T(f"[{sim}](bold {p[pr['simbolo_color']]})"), "error_symbol = " + T(f"[{sim}](bold {p['rojo']})")]
+    V = lambda v: ("true" if v else "false") if isinstance(v, bool) else str(v) if isinstance(v, int) else T(v)
+    for m, d in mod.items():
+        k += [f"[{m}]"] + [f"{a} = {V(v)}" for a, v in d.items() if not isinstance(v, list)]
+        for a, v in d.items():
+            if isinstance(v, list):
+                k += [x for e in v for x in [f"[[{m}.{a}]]"] + [f"{b} = {V(w)}" for b, w in e.items()] + [f"style = \"{p['acento']}\""]]
+        if m == "os":
+            k += ["[os.symbols]"] + [f"{a} = {T(v)}" for a, v in MT_DISTROS.items()]
+    return "\n".join(k) + "\n"
+
+
+def mt_prompt_vista(s, cols, ruta="~/projects/web", bien=True, git=True, extra=()):
+    """Cómo se verá: [línea, línea] de trozos (texto, color, fondo, negrita)."""
+    p, pr = s["paleta"], s["prompt"]
+    izq, der = _lados(pr)
+    def junta(qs_, cierra):
+        r, i = [], 0
+        for q in qs_:
+            t = q["t"]
+            if (t in ("rama", "estado", "lenguajes") and not git) or (t == "fallo" and bien) or (t in ("tareas", "duracion") and t not in extra) or (t == "texto" and not q["texto"]):
+                continue
+            cont = q["texto"] if t == "texto" else ruta if t == "carpeta" else MT_PIEZAS[t][2]
+            r += _pieza_prompt(cont, p[q["color"]], pr["forma"], q["lado"], i == 0, p)
+            i += 1
+        r += cierra if r else []
+        fin, antes = [], None
+        for t, c, f, n in r:
+            c, f2 = antes if c == "prev" else c, antes if f == "prev" else f
+            fin.append((t, c or p["texto"], f2, n))
+            antes = f2
+        return fin
+    largo = lambda x: sum(ancho(t[0]) for t in x)
+    a, b = junta(izq, _cierre(pr, izq)), junta(der, [])
+    dos = pr["lineas"] == 2
+    if dos and pr["marco"]:
+        a = [("╭─", p["tenue"], None, False)] + a
+    sim = [((pr["simbolo"] or "❯") + " ", p[pr["simbolo_color"]] if bien else p["rojo"], None, True)]
+    hueco = cols - largo(a) - largo(b)
+    if dos:
+        if b and hueco > 1:
+            a += [((pr["relleno"] or " ") * hueco, p["tenue"], None, False)] + b
+        return [a, ([("╰─", p["tenue"], None, False)] if pr["marco"] else []) + sim]
+    return [a + sim + ([("\0" + "der", None, None, False)] + b if b and hueco > 24 else [])]
+
+
+# ── Bienvenida ──
+
+def _tono(s, x, y):
+    """El color que toca en la posición x, y (de 0 a 1)."""
+    p, m = s["paleta"], s["saludo"]["color"]
+    v = [p["acento"]] if m == "Plain" else [p[c] for c in ("rojo", "amarillo", "verde", "cian", "azul", "magenta")] if m == "Rainbow" else [p["acento"], p["acento2"], p["acento3"]]
+    q = max(0, min(.999, y if m == "Vertical" else x)) * (len(v) - 1)
+    return mezcla(v[int(q)], v[min(len(v) - 1, int(q) + 1)], q - int(q))
+
+
+def _medios(px):
+    """Filas de colores (o None) convertidas en celdas de medio bloque: dos píxeles por celda."""
+    r = []
+    for j in range(0, len(px), 2):
+        b = px[j + 1] if j + 1 < len(px) else [None] * len(px[j])
+        r.append([("▀", x, y if y != x else x, False) if x and y else ("▀", x, None, False) if x else ("▄", y, None, False) if y else (" ", None, None, False) for x, y in zip(px[j], b)])
+    return r
+
+
+def _rotulo(s, texto, maximo=78):
+    """El texto en letras grandes."""
+    est = s["saludo"]["rotulo"]
+    paso = {"Wide": 2, "Dots": 2}.get(est, 1)
+    t = "".join(c for c in unicodedata.normalize("NFD", texto.upper()) if not unicodedata.combining(c))
+    lineas, fila = [], ""
+    for w in t.split():
+        if fila and (len(fila) + 1 + len(w)) * 6 * paso > maximo:
+            lineas.append(fila)
+            fila = w
+        else:
+            fila = (fila + " " + w).strip()
+    sal = []
+    for l in [*lineas, fila][:3]:
+        l = l[:max(1, maximo // (6 * paso))]
+        g = [[] for _ in range(5)]
+        for c in l:
+            for j in range(5):
+                g[j] += ([False] * 3 if c == " " else [*MT_LETRAS5.get(c, MT_LETRAS5["?"])[j], False])
+        an = max(1, len(g[0]))
+        color = lambda i, j: _tono(s, i / an, j / 5)
+        if sal:
+            sal.append([])
+        if est == "Small":
+            sal += _medios([[color(i, j) if v else None for i, v in enumerate(f)] for j, f in enumerate(g + [[False] * an])])
+        elif est == "Shadow":
+            for j in range(6):
+                sal.append([("█", color(i, j), None, False) if j < 5 and i < an and g[j][i] else ("░", mezcla(s["paleta"]["fondo"], color(i, j), .55), None, False) if j and i and g[j - 1][i - 1] else (" ", None, None, False) for i in range(an + 1)])
+        else:
+            ch = {"Blocks": "█", "Wide": "██", "Dots": "● "}[est]
+            sal += [[(ch if v else " " * paso, color(i, j) if v else None, None, False) for i, v in enumerate(f)] for j, f in enumerate(g)]
+    return sal
+
+
+def _dibujo(s):
+    p, k = s["paleta"], s["saludo"]["tam"]
+    c = dict(a=p["acento"], b=p["acento2"], c=p["acento3"], t=p["texto"], d=p["tenue"], r=p["rojo"], y=p["amarillo"], g=p["verde"], m=p["magenta"], z=p["azul"])
+    return _medios([[c.get(ch) for ch in f for _ in range(k)] for f in MT_DIBUJOS[s["saludo"]["dibujo"]].split("|") for _ in range(k)])
+
+
+def _imagen_saludo(s):
+    g = s["saludo"]
+    ruta = os.path.expanduser(g["ruta"])
+    if not os.path.isfile(ruta):
+        return []
+    if ruta.lower().endswith((".txt", ".ans", ".ascii")):
+        t = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", leer(ruta)).replace("\t", "    ").splitlines()[:40]
+        an = max([ancho(l) for l in t] + [1])
+        return [[(ch, _tono(s, i / an, j / max(1, len(t))), None, False) for i, ch in enumerate(l) if ch.isprintable()] for j, l in enumerate(t)]
+    k = (ruta, os.path.getmtime(ruta), g["ancho"])
+    if k not in _imagen_saludo.v:
+        _imagen_saludo.v = {k: pixeles({"tipo": "archivo", "ruta": ruta, "filtro": "None"}, s["paleta"], g["ancho"], g["ancho"] // 2 * 2)}
+    m = _imagen_saludo.v[k]
+    return _medios([[hexa(c) for c in f] for f in m]) if m else []
+
+
+_imagen_saludo.v = {}
+
+
+def mt_arte(s, maximo=78):
+    """Lo grande de la bienvenida, en líneas de trozos (texto, color, fondo, negrita)."""
+    g = s["saludo"]
+    r = _rotulo(s, g["texto"], maximo) if g["tipo"] == "Big text" else _dibujo(s) if g["tipo"] == "Drawing" else _imagen_saludo(s) if g["tipo"] == "My picture" else []
+    while r and not any(t[0].strip() for t in r[-1]):
+        r.pop()
+    return r
+
+
+def ansi_linea(l, ancho_=0):
+    """Una línea de trozos, con sus escapes de color."""
+    r, ult = "", None
+    for t, c, f, n in l:
+        est = (c, f, n)
+        if est != ult:
+            r += "\x1b[0" + (";1" if n else "") + (";38;2;%d;%d;%d" % rgb(c) if c else "") + (";48;2;%d;%d;%d" % rgb(f) if f else "") + "m"
+            ult = est
+        r += t
+    return r + "\x1b[0m" + " " * max(0, ancho_ - sum(ancho(t[0]) for t in l))
+
+
+def mt_frases(g):
+    return [x.strip() for x in g["frases"].split("|") if x.strip()] or MT_FRASES
+
+
+def mt_al_lado(s):
+    return s["saludo"]["info"] and s["saludo"]["tipo"] in ("Drawing", "My picture")
+
+
+def mt_saludo_sh(s):
+    """El programita que saluda. Un solo sh para todas las shells; el dibujo ya va hecho en su archivo."""
+    g, p, sq = s["saludo"], s["paleta"], shlex.quote
+    col = lambda c, n=False: "\x1b[" + ("1;" if n else "") + "38;2;%d;%d;%dm" % rgb(p[c])
+    Z = "\x1b[0m"
+    arte = mt_arte(s)
+    an = max([sum(ancho(t[0]) for t in l) for l in arte] + [0])
+    filas = [k for k in g["filas"] if k in MT_INFO] if g["info"] else []
+    lado = mt_al_lado(s) and bool(arte)
+    k = ["#!/bin/sh", "# Generated by customize --MT. It runs when a terminal opens.", 'aqui=$(dirname "$0")', "cols=$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2); [ \"${cols:-0}\" -gt 0 ] || cols=80"]
+    if g["limpiar"]:
+        k.append("printf '\\033[H\\033[2J\\033[3J'")
+    if g["hola"]:
+        k += ["h=$(date +%H); case $h in 0[0-5]|2[1-3]) h='Good night';; 0*|1[01]) h='Good morning';; 1[2-8]) h='Good afternoon';; *) h='Good evening';; esac",
+              f"printf '\\n%s%s, %s%s\\n' {sq(col('acento', True))} \"$h\" \"$(id -un)\" {sq(Z)}"]
+    if filas:
+        val = {"sistema": '$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")', "kernel": "$(uname -r)", "equipo": "$(uname -n)", "escritorio": "$XDG_CURRENT_DESKTOP", "shell": "$1",
+               "encendido": "$(awk '{d=int($1/86400); h=int($1%86400/3600); m=int($1%3600/60); printf \"%s%s%d min\", d?d\" d \":\"\", h?h\" h \":\"\", m}' /proc/uptime)",
+               "paquetes": "$( (pacman -Qq || dpkg-query -f '.\\n' -W || rpm -qa) 2>/dev/null | wc -l)", "cpu": "$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo | head -1 | cut -c1-34)",
+               "ram": "$(awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf \"%.1f of %.1f GB\", (t-a)/1048576, t/1048576}' /proc/meminfo)",
+               "disco": "$(df -Ph / | awk 'NR==2{print $3\" of \"$2\" (\"$5\")\"}')", "fecha": "$(LC_TIME=C date '+%A, %B %-d')"}
+        k += [f"A={sq(col('acento', True))}; T={sq(col('texto'))}; Z={sq(Z)}", "pon() { [ -z \"$2\" ] || printf '%s%s%s%s%s\\n' \"$A\" \"$1\" \"$T\" \"$2\" \"$Z\"; }", "info() {"]
+        k += [f"  pon {sq((MT_INFO[q][0] + '  ' if g['iconos'] else '') + MT_INFO[q][1].ljust(10))} \"{val[q]}\"" for q in filas] + ["}"]
+    muestra = 'while IFS= read -r l; do printf \'%s\\n\' "$l"; done <"$aqui/$ESTE.txt"'
+    k.insert(3, "ESTE=$(basename \"$0\" .sh)")
+    if lado:
+        arriba = max(0, (len(arte) - len(filas)) // 2)
+        k += [f"if [ \"$cols\" -ge {an + 40} ]; then", "  echo; { " + f"i=0; while [ $i -lt {arriba} ]; do echo; i=$((i+1)); done; info \"$1\"; }} | {{ exec 3<\"$aqui/$ESTE.txt\"; while :; do a=; b=; x=; y=; IFS= read -r a <&3 && x=1; IFS= read -r b && y=1; [ -n \"$x$y\" ] || break",
+              f"    [ -n \"$x\" ] || a=$(printf '%{an}s' ''); printf ' %s   %s\\n' \"$a\" \"$b\"; done; }}", f"elif [ \"$cols\" -gt {an} ]; then echo; {muestra}; echo; info \"$1\"; else info \"$1\"; fi"]
+    else:
+        if arte:
+            k.append(f"[ \"$cols\" -gt {an} ] && {{ echo; {muestra}; }}")
+        if g["tipo"] == "Fastfetch":
+            c1, c2 = (";".join(map(str, (38, 2, *rgb(p[c])))) for c in ("acento", "acento2"))
+            k.append(f"command -v fastfetch >/dev/null 2>&1 && fastfetch --color-keys '{c1}' --color-title '{c2}' --logo-color-1 '{c1}' --logo-color-2 '{c2}'")
+        if filas:
+            k.append("echo; info \"$1\"")
+    if g["barra"]:
+        k.append("printf '\\n%s\\n' " + sq("".join("\x1b[48;2;%d;%d;%dm   " % rgb(c) for c in mt_ansi(s)[1:7] + [p["acento"], p["acento2"]]) + Z))
+    if g["nota"].strip():
+        k.append(f"printf '\\n%s%s%s\\n' {sq(col('amarillo', True) + '● ')} {sq(g['nota'].strip())} {sq(Z)}")
+    if g["frase"]:
+        fr = mt_frases(g)
+        k += ["set -- " + " ".join(map(sq, fr)), f"n=$(awk -v n=$# 'BEGIN{{srand(); print int(rand()*n)}}'); shift \"$n\"; printf '\\n%s%s%s\\n' {sq(chr(27) + '[3m' + col('tenue'))} \"$1\" {sq(Z)}"]
+    return "\n".join(k) + "\necho\n", "".join(ansi_linea(l, an) + "\n" for l in arte)
+
+
+# ── Lo que se escribe ──
+
+def mt_kitty(s, img):
+    p, u, l, v, c, L = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"], ["# Generated by customize --MT; only loaded on this desktop."]
+    if u["colores"]:
+        L += colores_kitty(p, mt_ansi(s))
+    if u["letra"]:
+        L += [f"font_family {l['mono']}"] if l["mono"] else []
+        L += [f"font_size {l['tam']}", f"modify_font cell_height {l['alto']}%", f"modify_font cell_width {l['ancho']}%", f"disable_ligatures {'never' if l['ligaduras'] else 'always'}"]
+    if u["ventana"]:
+        L += [f"background_opacity {v['opacidad'] / 100:.2f}", f"background_blur {24 if v['blur'] else 0}", f"window_margin_width {v['margen']}", f"hide_window_decorations {'no' if v['marco'] else 'yes'}", f"inactive_text_alpha {v['apagar'] / 100:.2f}"]
+        if v["cols"] and v["filas"]:
+            L += ["remember_window_size no", f"initial_window_width {v['cols']}c", f"initial_window_height {v['filas']}c"]
+        if v["pestanas"]:
+            pl = v["pestanas"] in ("powerline", "slant", "round")
+            L += [f"tab_bar_style {'powerline' if pl else v['pestanas']}", f"tab_bar_edge {'bottom' if v['pest_abajo'] else 'top'}"] + ([f"tab_powerline_style {dict(powerline='angled', slant='slanted', round='round')[v['pestanas']]}"] if pl else [])
+    if u["fondo"]:
+        L += [f"background_image {img}", "background_image_layout cscaled", "background_image_linear yes", f"background_tint {s['fondo']['tinte'] / 100:.2f}"] if img else ["background_image none"]
+    if u["cursor"]:
+        L += ["cursor_shape " + {"Bar": "beam", "Block": "block", "Underline": "underline"}[c["forma"]], f"cursor_blink_interval {.5 if c['parpadeo'] else 0}", f"cursor_beam_thickness {c['grosor']}", f"cursor_underline_thickness {c['grosor']}",
+              f"cursor_trail {(0, 60, 1, 1)[c['estela']]}", f"cursor_trail_decay {('0.1 0.4', '0.05 0.15', '0.1 0.4', '0.2 0.9')[c['estela']]}", f"scrollback_lines {c['historial']}", f"enable_audio_bell {'yes' if c['campana'] == 'Sound' else 'no'}",
+              f"visual_bell_duration {.18 if c['campana'] == 'Flash' else 0}", f"copy_on_select {'yes' if c['copiar'] else 'no'}"]
+    if u["shell"] and s["shell"]["cual"]:
+        L.append(f"shell {s['shell']['cual']}")
+    if u["teclas"]:
+        ks = [(mt_combo(a, "kitty"), "send_text all " + a["orden"].replace("\\", "\\\\") + "\\r" if a["accion"] == "orden" else MT_ACCIONES[a["accion"]][1]) for a in s["teclas"] if a["accion"] != "orden" or a["orden"].strip()]
+        if any(a["accion"] in ("lado", "abajo") for a in s["teclas"]):
+            L.append("enabled_layouts splits,stack")
+        L += [f"map {k} {x}" for k, x in ks]
+    return "\n".join(L + ["globinclude myterminal-extra.conf"]) + "\n"
+
+
+def mt_combo(a, donde):
+    t = tecla_xkb(a["tecla"])
+    n = {"kitty": {"Return": "enter", "Print": "print_screen"}, "ghostty": {"Return": "enter", "Left": "arrow_left", "Right": "arrow_right", "Up": "arrow_up", "Down": "arrow_down"},
+         "alacritty": {"Return": "Enter", "space": "Space", "BackSpace": "Back", "Left": "ArrowLeft", "Right": "ArrowRight", "Up": "ArrowUp", "Down": "ArrowDown", "Page_Up": "PageUp", "Page_Down": "PageDown", "plus": "Plus", "minus": "Minus", "comma": "Comma", "period": "Period", "slash": "Slash"}}[donde].get(t, t if donde == "alacritty" else t.lower())
+    if donde == "alacritty":
+        return n if len(n) > 1 else n.upper()
+    return "+".join([m for m in ("super", "ctrl", "alt", "shift") if m in a["mods"]] + [n])
+
+
+def mt_ghostty(s, img):
+    p, u, l, v, c, L = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"], ["# Generated by customize --MT"]
+    if u["colores"]:
+        L += [f"background = {p['fondo']}", f"foreground = {p['texto']}", f"cursor-color = {p['acento']}", f"selection-background = {p['acento']}", f"selection-foreground = {encima(p['acento'])}"] + [f"palette = {i}={x}" for i, x in enumerate(mt_ansi(s))]
+    if u["letra"]:
+        L += ['font-family = ""', f'font-family = "{l["mono"]}"'] if l["mono"] else []
+        L += [f"font-size = {l['tam']}", f"adjust-cell-height = {l['alto'] - 100}%", f"adjust-cell-width = {l['ancho'] - 100}%"] + ([] if l["ligaduras"] else ["font-feature = -calt", "font-feature = -liga"])
+    if u["ventana"]:
+        L += [f"background-opacity = {v['opacidad'] / 100:.2f}", f"background-blur = {'true' if v['blur'] else 'false'}", f"window-padding-x = {v['margen']}", f"window-padding-y = {v['margen']}", f"window-decoration = {'auto' if v['marco'] else 'none'}", f"unfocused-split-opacity = {max(.15, v['apagar'] / 100):.2f}"]
+        L += [f"window-width = {v['cols']}", f"window-height = {v['filas']}"] if v["cols"] and v["filas"] else []
+    if u["fondo"] and version("ghostty", "+version") >= (1, 2):
+        L += [f"background-image = {img}", "background-image-fit = cover", f"background-image-opacity = {1 - s['fondo']['tinte'] / 100:.2f}"] if img else ["background-image ="]
+    if u["cursor"]:
+        L += ["cursor-style = " + c["forma"].lower(), f"cursor-style-blink = {'true' if c['parpadeo'] else 'false'}", f"scrollback-limit = {c['historial'] * 1000}", f"copy-on-select = {'clipboard' if c['copiar'] else 'false'}"]
+    if u["shell"] and s["shell"]["cual"]:
+        L.append(f"command = {s['shell']['cual']}")
+    if u["teclas"]:
+        L += [f"keybind = {mt_combo(a, 'ghostty')}={'text:' + a['orden'].replace(chr(92), chr(92) * 2) + chr(92) + 'x0d' if a['accion'] == 'orden' else MT_ACCIONES[a['accion']][2]}" for a in s["teclas"] if a["accion"] != "orden" or a["orden"].strip()]
+    return "\n".join(L) + "\n"
+
+
+def mt_foot(s):
+    p, u, l, v, c, h = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"], lambda x: x.lstrip("#")
+    m, L = [], []
+    if u["letra"]:
+        m.append(f"font={l['mono'] or 'monospace'}:size={l['tam']}")
+        m += [f"line-height={l['tam'] * 1.25 * l['alto'] / 100:.1f}"] if l["alto"] != 100 else []
+    if u["ventana"]:
+        m.append(f"pad={v['margen']}x{v['margen']}")
+        m += [f"initial-window-size-chars={v['cols']}x{v['filas']}"] if v["cols"] and v["filas"] else []
+        L += ["[csd]", f"preferred={'server' if v['marco'] else 'none'}"]
+    if u["shell"] and s["shell"]["cual"]:
+        m.append(f"shell={s['shell']['cual']}")
+    if u["cursor"]:
+        L += ["[cursor]", "style=" + {"Bar": "beam", "Block": "block", "Underline": "underline"}[c["forma"]], f"blink={'yes' if c['parpadeo'] else 'no'}", "[scrollback]", f"lines={c['historial']}", "[bell]", f"visual={'yes' if c['campana'] == 'Flash' else 'no'}"]
+    if u["colores"] or u["ventana"]:
+        L += ["[colors]"] + ([f"alpha={v['opacidad'] / 100:.2f}"] if u["ventana"] else [])
+    if u["colores"]:
+        L += [f"background={h(p['fondo'])}", f"foreground={h(p['texto'])}"] + [f"{'regular' if i < 8 else 'bright'}{i % 8}={h(x)}" for i, x in enumerate(mt_ansi(s))]
+    return "\n".join(["# Generated by customize --MT", "[main]", *m, *L]) + "\n"
+
+
+def mt_alacritty(s):
+    p, u, l, v, c, L = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"], ["# Generated by customize --MT"]
+    n = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+    if u["colores"]:
+        a = mt_ansi(s)
+        L += ["[colors.primary]", f'background = "{p["fondo"]}"', f'foreground = "{p["texto"]}"', "[colors.cursor]", f'cursor = "{p["acento"]}"', f'text = "{p["fondo"]}"', "[colors.selection]", f'background = "{p["acento"]}"', f'text = "{encima(p["acento"])}"',
+              "[colors.normal]"] + [f'{x} = "{y}"' for x, y in zip(n, a)] + ["[colors.bright]"] + [f'{x} = "{y}"' for x, y in zip(n, a[8:])]
+    if u["letra"]:
+        L += ["[font]", f"size = {l['tam']}"] + ([f'normal = {{ family = {json.dumps(l["mono"], ensure_ascii=False)} }}'] if l["mono"] else []) + [f"offset = {{ x = {round((l['ancho'] - 100) / 100 * l['tam'] * .8)}, y = {round((l['alto'] - 100) / 100 * l['tam'] * 1.6)} }}"]
+    if u["ventana"]:
+        L += ["[window]", f"opacity = {v['opacidad'] / 100:.2f}", f"blur = {'true' if v['blur'] else 'false'}", f"padding = {{ x = {v['margen']}, y = {v['margen']} }}", f'decorations = "{"Full" if v["marco"] else "None"}"']
+        L += [f"dimensions = {{ columns = {v['cols']}, lines = {v['filas']} }}"] if v["cols"] and v["filas"] else []
+    if u["cursor"]:
+        L += ["[cursor]", 'style = { shape = "%s", blinking = "%s" }' % ({"Bar": "Beam"}.get(c["forma"], c["forma"]), "On" if c["parpadeo"] else "Off"), f"thickness = {min(1, c['grosor'] / 10):.2f}", "[scrolling]", f"history = {min(100000, c['historial'])}",
+              "[selection]", f"save_to_clipboard = {'true' if c['copiar'] else 'false'}", "[bell]", f"duration = {180 if c['campana'] == 'Flash' else 0}"]
+    if u["shell"] and s["shell"]["cual"]:
+        L += ["[terminal.shell]", f'program = "{s["shell"]["cual"]}"']
+    if u["teclas"]:
+        for a in s["teclas"]:
+            q = f"chars = {json.dumps(a['orden'] + chr(13), ensure_ascii=False)}" if a["accion"] == "orden" and a["orden"].strip() else f'action = "{MT_ACCIONES[a["accion"]][3]}"' if MT_ACCIONES[a["accion"]][3] else ""
+            if q:
+                L += ["[[keyboard.bindings]]", f"key = {json.dumps(mt_combo(a, 'alacritty'), ensure_ascii=False)}", 'mods = "' + "|".join({"super": "Super", "ctrl": "Control", "alt": "Alt", "shift": "Shift"}[m] for m in a["mods"]) + '"', q]
+    return "\n".join(L) + "\n"
+
+
+def mt_konsole(s, img):
+    """Un esquema de colores y un perfil, que pasa a ser el predeterminado."""
+    p, u, l, v, c = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"]
+    q = lambda x: ",".join(map(str, rgb(x)))
+    a, d, ops = mt_ansi(s), DATOS + "/konsole", []
+    if u["colores"] or u["ventana"] or u["fondo"]:
+        L = ["[General]", "Description=MyTerminal", f"Opacity={v['opacidad'] / 100 if u['ventana'] else 1:.2f}", f"Blur={'true' if u['ventana'] and v['blur'] else 'false'}"] + ([f"Wallpaper={img}", f"WallpaperOpacity={1 - s['fondo']['tinte'] / 100:.2f}"] if u["fondo"] and img else [])
+        for n, x in [("Background", p["fondo"]), ("BackgroundIntense", p["panel"]), ("Foreground", p["texto"]), ("ForegroundIntense", p["texto"])] + [(f"Color{i % 8}{'Intense' if i > 7 else ''}", x) for i, x in enumerate(a)]:
+            L += [f"[{n}]", "Color=" + q(x)]
+        ops.append(Archivo(d + "/MyTerminal.colorscheme", "\n".join(L) + "\n"))
+    P = ["[General]", "Name=MyTerminal", "Parent=FALLBACK/"] + ([f"TerminalMargin={v['margen']}"] if u["ventana"] else []) + ([f"TerminalColumns={v['cols']}", f"TerminalRows={v['filas']}"] if u["ventana"] and v["cols"] and v["filas"] else [])
+    P += [f"Command={shutil.which(s['shell']['cual']) or s['shell']['cual']}"] if u["shell"] and s["shell"]["cual"] else []
+    P += ["[Appearance]"] + (["ColorScheme=MyTerminal"] if ops else []) + ([f"Font={l['mono'] or 'monospace'},{l['tam']},-1,5,50,0,0,0,0,0", f"LineSpacing={max(0, round((l['alto'] - 100) / 100 * l['tam'] * 1.6))}"] if u["letra"] else [])
+    if u["cursor"]:
+        P += ["[Cursor Options]", f"CursorShape={ {'Block': 0, 'Bar': 1, 'Underline': 2}[c['forma']]}", "[Terminal Features]", f"BlinkingCursorEnabled={'true' if c['parpadeo'] else 'false'}", "[Scrolling]", "HistoryMode=1", f"HistorySize={c['historial']}",
+              "[Interaction Options]", f"AutoCopySelectedText={'true' if c['copiar'] else 'false'}"]
+    return ops + [Archivo(d + "/MyTerminal.profile", "\n".join(P) + "\n"), KWrite("konsolerc", "Desktop Entry", "DefaultProfile", "MyTerminal.profile")]
+
+
+def mt_gnome(s):
+    """GNOME Terminal: su perfil predeterminado."""
+    p, u, l, v, c = s["paleta"], s["usar"], s["letra"], s["vent"], s["cur"]
+    i = salida("gsettings", "get", "org.gnome.Terminal.ProfilesList", "default").strip().strip("'")
+    if not i:
+        return []
+    e, r = f"org.gnome.Terminal.Legacy.Profile:/org/gnome/terminal/legacy/profiles:/:{i}/", [] if any(u.values()) else [("use-theme-colors", True), ("use-system-font", True), ("use-custom-command", False)]
+    if u["colores"]:
+        r += [("use-theme-colors", False), ("background-color", p["fondo"]), ("foreground-color", p["texto"]), ("palette", mt_ansi(s)), ("cursor-colors-set", True), ("cursor-background-color", p["acento"]), ("cursor-foreground-color", p["fondo"])]
+    if u["letra"]:
+        r += ([("use-system-font", False), ("font", f"{l['mono']} {l['tam']}")] if l["mono"] else []) + [("cell-height-scale", max(1.0, min(2.0, l["alto"] / 100))), ("cell-width-scale", max(1.0, min(2.0, l["ancho"] / 100)))]
+    if u["cursor"]:
+        r += [("cursor-shape", {"Bar": "ibeam"}.get(c["forma"], c["forma"].lower())), ("cursor-blink-mode", "on" if c["parpadeo"] else "off"), ("scrollback-lines", c["historial"]), ("audible-bell", c["campana"] == "Sound")]
+    if u["ventana"] and v["cols"] and v["filas"]:
+        r += [("default-size-columns", v["cols"]), ("default-size-rows", v["filas"])]
+    if u["shell"] and s["shell"]["cual"]:
+        r += [("use-custom-command", True), ("custom-command", s["shell"]["cual"])]
+    return [GSet(e, k, x) for k, x in r]
+
+
+def _fq(t):
+    """Comillas para fish."""
+    return "'" + t.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def mt_shell(s, x):
+    """(para bash y zsh, para fish)."""
+    p, u, g, sq = s["paleta"], s["usar"], s["shell"], shlex.quote
+    c = lambda n: "38;2;%d;%d;%d" % rgb(p[n])
+    cab = "# Generated by customize --MT. For your own things, use {}\n"
+    A = [cab.format(corto(MT) + "/extra.sh"), "case $- in *i*) ;; *) return 0 2>/dev/null ;; esac"]
+    F = [cab.format(corto(MT) + "/extra.fish"), "status is-interactive; or return"]
+    def var(n, v):
+        A.append(f"export {n}={sq(v)}")
+        F.append(f"set -gx {n} {_fq(v)}")
+    if u["shell"]:
+        if g["colores"]:
+            arch = lambda ext, n: "".join(f":*.{e}={c(n)}" for e in ext.split())
+            var("LS_COLORS", f"di=1;{c('azul')}:ln={c('cian')}:ex=1;{c('verde')}:pi={c('amarillo')}:so={c('magenta')}:or=1;{c('rojo')}:mi={c('rojo')}:ow=1;{c('azul')}" + arch("png jpg jpeg gif svg webp mp4 mkv webm mov", "magenta") + arch("mp3 flac ogg wav opus", "acento3")
+                + arch("zip tar gz xz zst bz2 7z rar deb rpm iso", "rojo") + arch("md txt pdf doc docx odt", "amarillo") + arch("json toml yaml yml ini conf kdl lock log bak", "tenue") + arch("py js ts rs go c cpp h java rb php sh fish lua html css qml", "acento"))
+            var("EZA_COLORS", f"da={c('tenue')}:uu={c('acento')}:gu={c('acento2')}:un={c('rojo')}:sn={c('verde')}:sb={c('tenue')}:ur={c('amarillo')}:uw={c('rojo')}:ux={c('verde')}:ue={c('verde')}:gr={c('amarillo')}:gw={c('rojo')}:gx={c('verde')}:tr={c('amarillo')}:tw={c('rojo')}:tx={c('verde')}:xx={c('tenue')}")
+            var("GREP_COLORS", f"mt=1;{c('acento')}:fn={c('acento2')}:ln={c('tenue')}:se={c('tenue')}")
+            var("FZF_DEFAULT_OPTS", f"--color=fg:{p['texto']},bg:-1,hl:{p['acento']},fg+:{p['texto']},bg+:{p['panel']},hl+:{p['acento']},info:{p['tenue']},prompt:{p['acento']},pointer:{p['acento2']},marker:{p['verde']},spinner:{p['acento3']},header:{p['tenue']},border:{p['tenue']}")
+            var("BAT_THEME", "ansi")
+            var("MANROFFOPT", "-c")
+            for n, v in (("mb", f"\x1b[1;{c('rojo')}m"), ("md", f"\x1b[1;{c('acento')}m"), ("me", "\x1b[0m"), ("so", f"\x1b[7;{c('acento2')}m"), ("se", "\x1b[0m"), ("us", f"\x1b[4;{c('acento2')}m"), ("ue", "\x1b[0m")):
+                var("LESS_TERMCAP_" + n, v)
+            A.append('alias grep="grep --color=auto"; alias diff="diff --color=auto"; alias ip="ip -color=auto"')
+            F += [f"set -g fish_color_{n} {v}" for n, v in (("normal", p["texto"][1:]), ("command", p["acento"][1:] + " --bold"), ("keyword", p["acento2"][1:]), ("param", p["texto"][1:]), ("option", p["cian"][1:]), ("quote", p["verde"][1:]), ("redirection", p["acento3"][1:]),
+                                                            ("end", p["acento2"][1:]), ("error", p["rojo"][1:]), ("comment", p["tenue"][1:] + " --italics"), ("operator", p["cian"][1:]), ("escape", p["magenta"][1:]), ("autosuggestion", p["tenue"][1:]), ("valid_path", "--underline"),
+                                                            ("search_match", f"--background={p['panel'][1:]}"), ("selection", f"--background={p['panel'][1:]}"))]
+            F += [f"set -g fish_pager_color_{n} {v}" for n, v in (("prefix", p["acento"][1:] + " --bold"), ("completion", p["texto"][1:]), ("description", p["tenue"][1:]), ("progress", p["tenue"][1:]), ("selected_background", f"--background={p['panel'][1:]}"))]
+        for k in g["utiles"]:
+            if k in MT_UTILES:
+                A.append(MT_UTILES[k][2])
+                F.append(MT_UTILES[k][3])
+        for a in g["alias"]:
+            if re.fullmatch(r"[\w.+-]+", a["nombre"]) and a["orden"].strip():
+                A.append(f"alias {a['nombre']}={sq(a['orden'])}")
+                F.append(f"alias {a['nombre']} {_fq(a['orden'])}")
+    if u["prompt"]:
+        var("STARSHIP_CONFIG", f"{MT}/starship-{x}.toml")
+        A.append('if command -v starship >/dev/null 2>&1 && [ "$TERM" != linux ]; then\n  if [ -n "$BASH_VERSION" ]; then type starship_precmd >/dev/null 2>&1 || eval "$(starship init bash)"\n  elif [ -n "$ZSH_VERSION" ]; then case "$PROMPT" in *starship*) ;; *) eval "$(starship init zsh)";; esac; fi\nfi')
+        F.append('if command -q starship; and test "$TERM" != linux; and not functions fish_prompt | string match -q "*starship*"\n    starship init fish | source\nend')
+    A.append(f'[ -r {sq(MT + "/extra.sh")} ] && . {sq(MT + "/extra.sh")}')
+    F.append(f"test -r {_fq(MT + '/extra.fish')}; and source {_fq(MT + '/extra.fish')}")
+    if u["saludo"]:       # una vez por terminal: ni en las shells que abras dentro ni al volver a leer el .bashrc
+        f = f"{MT}/welcome-{x}.sh"
+        A.append(f'if [ -t 1 ] && [ "$MYTERMINAL_TTY" != "$(tty)" ]; then export MYTERMINAL_TTY="$(tty)"; sh {sq(f)} "${{ZSH_VERSION:+zsh $ZSH_VERSION}}${{BASH_VERSION:+bash ${{BASH_VERSION%%(*}}}}"; fi')
+        F.append(f'if test -t 1; and test "$MYTERMINAL_TTY" != (tty)\n    set -gx MYTERMINAL_TTY (tty)\n    sh {_fq(f)} "fish $version"\nend')
+        F.append("set -g fish_greeting")
+    A.append("true")
+    return "\n".join(A) + "\n", "\n".join(x_ for x_ in F if x_) + "\n"
+
+
+MT_TERMINALES = {"kitty": "kitty", "ghostty": "Ghostty", "foot": "foot", "alacritty": "Alacritty", "konsole": "Konsole", "gnome-terminal": "GNOME Terminal"}
+
+
+def mt_terminales():
+    return [t for t in MT_TERMINALES if hay(t)]
+
+
+def mt_plan(s, real=True):
+    """Todas las operaciones. Con todo desmarcado, deja sus archivos vacíos: MyTerminal queda apagado."""
+    u, e = s["usar"], ESCRITORIOS[s["escritorio"]]
+    x, ops, img = e.xdg_real(), [], ""
+    if u["fondo"] and s["fondo"]["tipo"] != "ninguno":
+        f = {k: v for k, v in s["fondo"].items() if k != "tinte"}
+        if f["tipo"] == "generado" or os.path.isfile(os.path.expanduser(f["ruta"])):
+            img = crear_fondo(f, s["paleta"], *pantalla(), real)
+    if u["prompt"]:
+        ops.append(Archivo(f"{MT}/starship-{x}.toml", mt_starship(s)))
+    if u["saludo"]:
+        sh, arte = mt_saludo_sh(s)
+        ops += [Archivo(f"{MT}/welcome-{x}.txt", arte), Archivo(f"{MT}/welcome-{x}.sh", sh, 0o755), Comprobar(["sh", "-n", f"{MT}/welcome-{x}.sh"], lambda r: r.returncode == 0, "Check the welcome")]
+    a, f = mt_shell(s, x)
+    ops += [Archivo(f"{MT}/shell-{x}.sh", a), Comprobar(["bash", "-n", f"{MT}/shell-{x}.sh"], lambda r: r.returncode == 0, "Check what bash and zsh will read")]
+    for rc, prog in ((".bashrc", "bash"), (".zshrc", "zsh")):
+        if hay(prog):
+            ops.append(Bloque(f"{CASA}/{rc}", f'[ -r "{MT}/shell-$XDG_CURRENT_DESKTOP.sh" ] && . "{MT}/shell-$XDG_CURRENT_DESKTOP.sh"', marca=MARCA_MT))
+    if hay("fish"):
+        ops += [Archivo(f"{MT}/shell-{x}.fish", f), Comprobar(["fish", "-n", f"{MT}/shell-{x}.fish"], lambda r: r.returncode == 0, "Check what fish will read"),
+                Bloque(CONF + "/fish/config.fish", f'test -r "{MT}/shell-$XDG_CURRENT_DESKTOP.fish"; and source "{MT}/shell-$XDG_CURRENT_DESKTOP.fish"', marca=MARCA_MT)]
+    if hay("kitty"):
+        ops += [Archivo(f"{CONF}/kitty/myterminal-{x}.conf", mt_kitty(s, img)), Bloque(CONF + "/kitty/kitty.conf", "globinclude myterminal-${XDG_CURRENT_DESKTOP}.conf", marca=MARCA_MT), RECARGA_KITTY]
+    if hay("ghostty"):
+        ops += [Archivo(CONF + "/ghostty/myterminal", mt_ghostty(s, img)), Bloque(CONF + "/ghostty/config", "config-file = ?myterminal", marca=MARCA_MT)]
+    if hay("foot"):
+        ops += [Archivo(CONF + "/foot/myterminal.ini", mt_foot(s)), Bloque(CONF + "/foot/foot.ini", f"[main]\ninclude={CONF}/foot/myterminal.ini", marca=MARCA_MT)]
+    if hay("alacritty"):
+        try:
+            imp = tomllib.loads(leer(CONF + "/alacritty/alacritty.toml")).get("general", {}).get("import", [])
+        except tomllib.TOMLDecodeError:
+            imp = []
+        ops += [Archivo(MT_ALACRITTY, mt_alacritty(s)), ClaveToml(CONF + "/alacritty/alacritty.toml", "general", "import", json.dumps([*[y for y in imp if y != MT_ALACRITTY], MT_ALACRITTY], ensure_ascii=False))]
+    algo = any(u.values())
+    if hay("konsole") and (algo or os.path.exists(DATOS + "/konsole/MyTerminal.profile")):
+        ops += mt_konsole(s, img)
+    if hay("gnome-terminal") and (algo or leer(f"{MT}/shell-{x}.sh")):
+        ops += mt_gnome(s)
+    return ops
+
+
+def mt_faltan(s):
+    u, r = s["usar"], []
+    if u["prompt"] and not hay("starship"):
+        r.append("starship")
+    if (u["fondo"] and s["fondo"]["tipo"] == "archivo" or u["saludo"] and s["saludo"]["tipo"] == "My picture") and not _magick():
+        r.append("magick")
+    if u["saludo"] and s["saludo"]["tipo"] == "Fastfetch" and not hay("fastfetch"):
+        r.append("fastfetch")
+    if u["shell"]:
+        r += [q for q, k in (("eza", "listas"), ("bat", "bat")) if k in s["shell"]["utiles"] and not hay(q)]
+    return r
+
+
+# ── Vista previa: una terminal de mentira, con las mismas piezas que se van a escribir ──
+
+def _info_vista():
+    """Los datos de este equipo, para la vista previa de la bienvenida."""
+    if not _info_vista.v:
+        m = dict(re.findall(r"^(\w+):\s+(\d+)", leer("/proc/meminfo"), re.M))
+        t, a = int(m.get("MemTotal", 16e6)) / 1048576, int(m.get("MemAvailable", 9e6)) / 1048576
+        n = int(float((leer("/proc/uptime") or "8000").split()[0]))
+        d = shutil.disk_usage("/")
+        so = re.search(r'^PRETTY_NAME="?([^"\n]+)', leer("/etc/os-release"), re.M)
+        cpu = re.search(r"^model name[^:]*:\s*(.+)", leer("/proc/cpuinfo"), re.M)
+        _info_vista.v = {"sistema": so[1] if so else "Linux", "kernel": os.uname().release, "equipo": "pc", "escritorio": os.environ.get("XDG_CURRENT_DESKTOP") or "Linux", "shell": os.path.basename(os.environ.get("SHELL", "bash")),
+                         "encendido": f"{n // 3600} h {n % 3600 // 60} min", "paquetes": "1312", "cpu": cpu[1][:34] if cpu else "CPU", "ram": f"{t - a:.1f} of {t:.1f} GB", "disco": f"{d.used / 2 ** 30:.0f}G of {d.total / 2 ** 30:.0f}G ({100 * d.used // d.total}%)",
+                         "fecha": datetime.date.today().strftime("%A, %B %-d")}
+    return _info_vista.v
+
+
+_info_vista.v = {}
+
+
+def mt_vista_saludo(s, cols, filas):
+    g, p, r = s["saludo"], s["paleta"], []
+    if g["hola"]:
+        r += [[(" Good evening, me", p["acento"], None, True)]]
+    arte = mt_arte(s, max(24, cols - 2))
+    if g["tipo"] == "Big text" and arte and max(sum(ancho(t[0]) for t in l) for l in arte) > cols:      # aquí hay menos sitio que en tu terminal
+        arte = mt_arte({**s, "saludo": {**g, "rotulo": "Small"}}, max(24, cols - 2))
+    if arte and (len(arte) > filas - 3 or max(sum(ancho(t[0]) for t in l) for l in arte) > cols):
+        arte = []
+    if g["tipo"] == "Fastfetch":
+        arte = _dibujo({**s, "saludo": {**g, "dibujo": "Mountains", "tam": 1}})
+    info = [[((MT_INFO[k][0] + "  " if g["iconos"] else "") + MT_INFO[k][1].ljust(10), p["acento"], None, True), (_info_vista()[k], p["texto"], None, False)] for k in g["filas"] if k in MT_INFO] if g["info"] or g["tipo"] == "Fastfetch" else []
+    if (mt_al_lado(s) or g["tipo"] == "Fastfetch") and arte:
+        an, arr = max(sum(ancho(t[0]) for t in l) for l in arte), max(0, (len(arte) - len(info)) // 2)
+        r.append([])
+        for j in range(max(len(arte), len(info) + arr)):
+            a = arte[j] if j < len(arte) else []
+            r.append([(" ", None, None, False), *a, (" " * (an - sum(ancho(t[0]) for t in a) + 3), None, None, False), *(info[j - arr] if 0 <= j - arr < len(info) else [])])
+    else:
+        r += ([[]] + arte if arte else []) + ([[]] + info if info else [])
+    if g["barra"]:
+        r += [[], [("   ", None, c, False) for c in mt_ansi(s)[1:7] + [p["acento"], p["acento2"]]]]
+    if g["nota"].strip():
+        r += [[], [("● ", p["amarillo"], None, True), (g["nota"].strip(), p["amarillo"], None, True)]]
+    if g["frase"]:
+        r += [[], [(mt_frases(g)[0], p["tenue"], None, False)]]
+    return r + [[]] if r else []
+
+
+def mt_pantalla(s, cols, filas, modo=""):
+    """Lo que se ve en la terminal: (líneas de trozos, columna del cursor en la última)."""
+    p, a, co = s["paleta"], mt_ansi(s), s["shell"]["colores"]
+    tx, r = p["texto"], []
+    T = lambda t, c=None, n=False, f=None: (t, c or tx, f, n)
+    def pide(orden="", **k):
+        """Un prompt con su orden; devuelve la columna donde queda el cursor."""
+        v = mt_prompt_vista(s, cols, **k)
+        ult = v[-1]
+        i = next((i for i, t in enumerate(ult) if t[0] == "\0der"), None)
+        izq, der = (ult, []) if i is None else (ult[:i], ult[i + 1:])
+        q = orden.split(" ", 1)
+        izq = izq + ([T(q[0], p["acento"] if co else tx, co)] + ([T(" " + q[1])] if len(q) > 1 else []) if orden else [])
+        c = sum(ancho(t[0]) for t in izq)
+        h = cols - c - sum(ancho(t[0]) for t in der)
+        r.extend([[]] if s["prompt"]["aire"] and r and r[-1] else [])
+        r.extend(v[:-1] + [izq + ([T(" " * h)] + der if der and h > 1 else [])])
+        return c
+    ls = [[T("\uf07b src", a[4], True), T("     "), T("\uf07b tests", a[4], True), T("   "), T("\ue73e README.md", p["amarillo"]), T("   "), T("\uf489 build.sh", a[2], True)],
+          [T("\uf07b docs", a[4], True), T("    "), T("\uf1c5 logo.png", a[5]), T("  "), T("\ue73c main.py", p["acento"]), T("     "), T("\uf410 old.zip", a[1])]]
+    if modo == "saludo" or (s["usar"]["saludo"] and modo in ("", "estilo")):
+        r += mt_vista_saludo(s, cols, filas - 3 if modo == "saludo" else filas - 8)
+    if modo == "saludo":
+        return r, pide(ruta="~", git=False)
+    if modo == "prompt":
+        pide("cd projects/web", ruta="~", git=False)
+        pide("git push", extra=("duracion",))
+        r.append([T("Everything up-to-date", p["tenue"])])
+        pide("make moon")
+        r.append([T("make: *** No rule to make target 'moon'.  Stop.", a[1])])
+        return r, pide(bien=False, extra=("tareas",))
+    if modo == "colores":
+        for k in (0, 8):
+            r.append([x for i in range(8) for x in (("  ", None, a[k + i], False), (f" {k + i:<2} ", a[k + i], None, False))])
+        r.append([])
+        pide("ls", git=False, ruta="~")
+        r += ls
+        pide("git diff")
+        r += [[T("@@ -1,3 +1,3 @@ class Terminal:", a[6])], [T("-    color = \"like everyone\"", a[1])], [T("+    color = \"mine\"", a[2])], [T("     limits = 0")]]
+        return r, pide()
+    if modo == "shell":
+        pide("ll" if "listas" in s["shell"]["utiles"] else "ls -l")
+        for m, t, d, l in (("drwxr-xr-x", "   -", "29 Dec 10:12", ls[0][0]), (".rw-r--r--", "2.1k", "29 Dec 18:40", ls[1][4]), (".rwxr-xr-x", " 840", "27 Dec 09:03", ls[0][6]), (".rw-r--r--", " 96k", "20 Dec 22:15", ls[1][2])):
+            r.append([T(m + " ", p["tenue"]), T(t + " ", a[2]), T("me ", p["acento"]), T(d + " ", p["tenue"]), l])
+        pide("grep -n limits main.py")
+        r.append([T("7", p["tenue"]), T(":    "), T("limits", p["acento"], True), T(" = 0")])
+        for x in s["shell"]["alias"][:3]:
+            pide(x["nombre"])
+            r.append([T("→ " + x["orden"], p["tenue"])])
+        return r, pide()
+    pide("ls", ruta="~/projects/web")
+    r += ls
+    if len(r) < filas - 6:
+        pide("git diff")
+        r += [[T("-    color = \"like everyone\"", a[1])], [T("+    color = \"mine\"", a[2])]]
+    c = pide()
+    return r[-filas:], c
+
+
+def mt_celdas(L, x, y, w, h, s, modo, pix):
+    """La vista previa con letras, para terminales sin imágenes."""
+    p, v = s["paleta"], s["vent"]
+    marco, ti = p["tenue"], s["fondo"]["tinte"] / 100
+    fondo = lambda i, j: mezcla(hexa(tuple((c + d) // 2 for c, d in zip(pix[j * 2][i], pix[j * 2 + 1][i]))), p["fondo"], ti) if pix else p["fondo"]
+    L.marco(x, y, w, h, marco, p["fondo"])
+    w, h, x, y = w - 2, h - 2, x + 1, y + 1
+    for j in range(h):
+        for i in range(w):
+            L.c[y + j][x + i] = (" ", p["texto"], fondo(i, j), "")
+    pes = v["pestanas"] not in ("", "hidden")
+    if pes:
+        yy = y + h - 1 if v["pest_abajo"] else y
+        a, b = {"powerline": ("\ue0b0",) * 2, "slant": ("\ue0bc",) * 2, "round": ("\ue0b4",) * 2}.get(v["pestanas"], ("┇", "┇") if v["pestanas"] == "separator" else (" ", " "))
+        L.rect(x, yy, w, 1, p["panel"])
+        q = L.t(x, yy, " 1 fish ", encima(p["acento"]), p["acento"], "1")
+        q = L.t(q, yy, a, p["acento"], p["panel"])
+        q = L.t(q, yy, " 2 nvim ", p["tenue"], p["panel"])
+        L.t(q, yy, b, mezcla(p["panel"], p["texto"], .2), p["panel"])
+        h, y = h - 1, y + (0 if v["pest_abajo"] else 1)
+    mx, my = min(5, round(v["margen"] / 8)), min(2, round(v["margen"] / 16))
+    cols, filas = w - 2 * mx, h - 2 * my
+    if cols < 8 or filas < 2:
+        return
+    lin, cur = mt_pantalla(s, cols, filas, modo)
+    lin = lin[-filas:]
+    for j, l in enumerate(lin):
+        q = x + mx
+        for t, c, f, n in l:
+            t = cortar(t, max(0, x + mx + cols - q)) if q + ancho(t) > x + mx + cols else t
+            for ch in t:
+                q = L.t(q, y + my + j, ch, c or p["texto"], f, "1" if n else "")
+    if lin and cur < cols:
+        yy, xx = y + my + len(lin) - 1, x + mx + cur
+        L.t(xx, yy, {"Bar": "▏", "Underline": "▁"}.get(s["cur"]["forma"], " "), p["acento"], p["acento"] if s["cur"]["forma"] == "Block" else None)
+
+
+def _razon(fam):
+    """Lo ancha que es la letra respecto a su tamaño, leída de la propia fuente."""
+    if fam not in _razon.v:
+        _razon.v[fam] = .6
+        try:
+            with open(salida("fc-match", "-f", "%{file}", fam or "monospace"), "rb") as f:
+                b = f.read()
+            o = struct.unpack(">I", b[12:16])[0] if b[:4] == b"ttcf" else 0
+            t = {b[i:i + 4]: struct.unpack(">I", b[i + 8:i + 12])[0] for i in range(o + 12, o + 12 + 16 * struct.unpack(">H", b[o + 4:o + 6])[0], 16)}
+            em, n = struct.unpack(">H", b[t[b"head"] + 18:t[b"head"] + 20])[0], struct.unpack(">H", b[t[b"hhea"] + 34:t[b"hhea"] + 36])[0]
+            av = sorted(struct.unpack(">H", b[t[b"hmtx"] + 4 * i:t[b"hmtx"] + 4 * i + 2])[0] for i in range(min(n, 60)))
+            if .3 < av[len(av) // 2] / em < 1.1:
+                _razon.v[fam] = av[len(av) // 2] / em
+        except (OSError, KeyError, struct.error, IndexError):
+            pass
+    return _razon.v[fam]
+
+
+_razon.v = {}
+
+
+def mt_svg(s, mesa, borrosa, dentro, modo, A=900):
+    """La terminal sobre tu escritorio, en 1600×A, con su letra de verdad."""
+    p, v, l = s["paleta"], s["vent"], s["letra"]
+    fam, tam = l["mono"] or "monospace", l["tam"] * 3
+    cw, ch = tam * _razon(fam) * l["ancho"] / 100, tam * 1.32 * l["alto"] / 100
+    X, Y, W, H = 44, 36, 1512, A - 84
+    op, barra = v["opacidad"] / 100, 0 if not v["marco"] else 40
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 {A}"><defs>', f'<image id="f" width="1600" height="{A}" preserveAspectRatio="none" href="data:image/png;base64,{mesa}"/>',
+         f'<image id="b" x="-10" y="-10" width="1620" height="{A + 20}" preserveAspectRatio="none" href="data:image/png;base64,{borrosa}"/>' if borrosa else "",
+         f'<clipPath id="v"><rect x="{X}" y="{Y}" width="{W}" height="{H}" rx="16"/></clipPath></defs><use href="#f"/>',
+         "".join(f'<rect x="{X - q}" y="{Y - q + 8}" width="{W + 2 * q}" height="{H + 2 * q}" rx="{16 + q}" fill="#000" fill-opacity=".06"/>' for q in (24, 18, 12, 7, 3)), '<g clip-path="url(#v)">', '<use href="#b"/>' if borrosa else ""]
+    y0, y1 = Y + barra, Y + H
+    if dentro:
+        o.append(f'<image x="{X}" y="{y0}" width="{W}" height="{y1 - y0}" preserveAspectRatio="xMidYMid slice" opacity="{op:.2f}" href="data:image/png;base64,{dentro}"/><rect x="{X}" y="{y0}" width="{W}" height="{y1 - y0}" fill="{p["fondo"]}" fill-opacity="{s["fondo"]["tinte"] / 100 * op:.2f}"/>')
+    else:
+        o.append(f'<rect x="{X}" y="{y0}" width="{W}" height="{y1 - y0}" fill="{p["fondo"]}" fill-opacity="{op:.2f}"/>')
+    if barra:
+        o.append(f'<rect x="{X}" y="{Y}" width="{W}" height="{barra}" fill="{mezcla(p["panel"], p["fondo"], .3)}"/>' + "".join(f'<circle cx="{X + 28 + i * 26}" cy="{Y + 20}" r="7" fill="{p[c]}"/>' for i, c in enumerate(("rojo", "amarillo", "verde"))) + _texto(800, Y + 27, "MyTerminal", p["tenue"], 19, ancla="middle"))
+
+    def pinta(x, y, t, c, f, n, alto=ch):
+        """Un trozo en su sitio de la rejilla. Bloques y puntas se dibujan; el resto, con la letra elegida."""
+        ax = x
+        if f:
+            o.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{sum(ancho(q) for q in t) * cw + .6:.1f}" height="{alto + .6:.1f}" fill="{f}"/>')
+        for pal in re.findall(r"[!-~]+| +|.", t):
+            an = ancho(pal) * cw
+            if pal[0] == " ":
+                pass
+            elif pal[0] in "█▀▄":
+                o.append(f'<rect x="{ax:.1f}" y="{y + (alto / 2 if pal == "▄" else 0):.1f}" width="{cw + .6:.1f}" height="{alto / (1 if pal == "█" else 2) + .6:.1f}" fill="{c}" shape-rendering="crispEdges"/>')
+            elif pal == "░":
+                o.append(f'<rect x="{ax:.1f}" y="{y:.1f}" width="{cw + .6:.1f}" height="{alto + .6:.1f}" fill="{c}" fill-opacity=".45"/>')
+            elif pal in "\ue0b0\ue0b2\ue0bc\ue0ba\ue0b4\ue0b6":
+                a, b, d, e = ax - .3, ax + cw + .3, y, y + alto
+                o.append(f'<path fill="{c}" d="' + {"\ue0b0": f"M{a} {d}L{b} {(d + e) / 2}L{a} {e}Z", "\ue0b2": f"M{b} {d}L{a} {(d + e) / 2}L{b} {e}Z", "\ue0bc": f"M{a} {d}L{b} {d}L{a} {e}Z", "\ue0ba": f"M{b} {d}L{b} {e}L{a} {e}Z",
+                                                    "\ue0b4": f"M{a} {d}A{cw} {alto / 2} 0 0 1 {a} {e}Z", "\ue0b6": f"M{b} {d}A{cw} {alto / 2} 0 0 0 {b} {e}Z"}[pal] + '"/>')
+            else:
+                o.append(_texto(ax, y + alto * .5 + tam * .34, pal, c or p["texto"], tam, negrita=n, fuente=fam, extra=f' textLength="{an:.1f}"' if l["ancho"] != 100 else ""))
+            ax += an
+        return ax
+    if v["pestanas"] not in ("", "hidden"):
+        yt = y1 - ch - 6 if v["pest_abajo"] else y0
+        o.append(f'<rect x="{X}" y="{yt:.0f}" width="{W}" height="{ch + 6:.0f}" fill="{p["panel"]}"/>')
+        sep = {"powerline": "\ue0b0", "slant": "\ue0bc", "round": "\ue0b4", "separator": "┇", "fade": " "}[v["pestanas"]]
+        x = pinta(X, yt, " 1 fish ", encima(p["acento"]), p["acento"], True, ch + 6)
+        x = pinta(x, yt, sep, p["acento"], None, False, ch + 6)
+        x = pinta(x, yt, " 2 nvim ", p["tenue"], None, False, ch + 6)
+        y0, y1 = (y0, yt) if v["pest_abajo"] else (yt + ch + 6, y1)
+    m = v["margen"] * 1.6 + 4
+    cols, filas = int((W - 2 * m) / cw), int((y1 - y0 - 2 * m) / ch)
+    if cols > 8 and filas > 1:
+        lin, cur = mt_pantalla(s, cols, filas, modo)
+        lin = lin[-filas:]
+        cx, cy, g = X + m + cur * cw, y0 + m + (len(lin) - 1) * ch, s["cur"]["grosor"] * 1.7
+        if s["cur"]["estela"]:
+            o.append(f'<path d="M{cx} {cy}L{cx + cw} {cy + ch}L{cx + cw * (3 + 4 * s["cur"]["estela"])} {max(y0, cy - ch * 1.6 * s["cur"]["estela"]):.0f}Z" fill="{p["acento"]}" fill-opacity=".22"/>')
+        for j, li in enumerate(lin):
+            x = X + m
+            for t, c, f, n in li:
+                x = pinta(x, y0 + m + j * ch, t, c, f, n)
+        o.append({"Bar": f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{g:.1f}" height="{ch:.1f}" fill="{p["acento"]}"/>', "Block": f'<rect x="{cx:.1f}" y="{cy:.1f}" width="{cw:.1f}" height="{ch:.1f}" fill="{p["acento"]}"/>'}.get(
+            s["cur"]["forma"], f'<rect x="{cx:.1f}" y="{cy + ch - g:.1f}" width="{cw:.1f}" height="{g:.1f}" fill="{p["acento"]}"/>'))
+    return "".join(o) + "</g></svg>"
+
+
+class VistaMT(VistaHD):
+    """La misma mecánica que en customize, pero lo que dibuja es una terminal."""
+    def dibuja(self, s, w, h, modo, t):
+        import base64
+        me, f = s["_mesa"], s["fondo"]
+        a = self.imagen(me["fondo"], me["paleta"], w, h)
+        b, c = "", None
+        if s["vent"]["opacidad"] < 100:
+            k = (a, "mt")
+            if (s["vent"]["blur"] or me["blur"]) and k not in self.borr:
+                while len(self.borr) > 40:
+                    self.borr.pop(next(iter(self.borr)))
+                self.borr[k] = base64.b64encode(subprocess.run([_magick(), "png:-", "-resize", "25%", "-blur", "0x5", "png:-"], input=base64.b64decode(self.png[a]), capture_output=True, timeout=20).stdout).decode()
+            b = self.borr[k] if s["vent"]["blur"] or me["blur"] else ""
+        if f["tipo"] != "ninguno":
+            c = self.imagen({x: y for x, y in f.items() if x != "tinte"}, s["paleta"], w, h)
+        return subprocess.run(["rsvg-convert", "-w", str(w), "-h", str(h), "--unlimited"], input=mt_svg(s, self.png[a], b, self.png[c] if c else "", modo, round(1600 * h / w)).encode(), capture_output=True, timeout=20).stdout or None
+
+
+# ── El programa ──
+
+class MyTerminal(Programa):
+    PASOS = ["Style", "Colors", "Font", "Window", "Background", "Cursor", "Prompt", "Welcome", "Commands", "Keys", "Free zone", "Apply"]
+    SEC = [None, "colores", "letra", "ventana", "fondo", "cursor", "prompt", "saludo", "shell", "teclas", None, None]
+    NOMBRE, PERFILES, PASOS_ANIM, PASO_W, VISTA = "MyTerminal", "myterminal/profiles", (), None, VistaMT
+
+    def cargar(self, esc):
+        super().cargar(esc)
+        d = completar(estado_nuevo(esc), leer_json(f"{MIO}/state-{esc}.json"))      # tu escritorio: lo que se ve detrás, y de donde se parte la primera vez
+        self.mesa = {"fondo": d["fondo"] if d["fondo"]["tipo"] == "generado" or os.path.isfile(os.path.expanduser(d["fondo"]["ruta"])) else {**d["fondo"], "tipo": "generado"}, "paleta": d["paleta"], "blur": d["blur"]["si"]}
+        if not os.path.exists(self.archivo()):
+            self.s.update(paleta=dict(d["paleta"]), paleta_nombre=d["paleta_nombre"])
+            self.s["letra"].update(mono=d["asp"]["mono"], tam=d["term"]["tam"])
+            self.s["vent"].update(opacidad=d["term"]["opacidad"], margen=d["term"]["margen"])
+            self.s["cur"].update(forma=d["term"]["cursor"], estela=2 if d["term"]["estela"] else 0)
+
+    @staticmethod
+    def nuevo(esc):
+        return mt_estado(esc)
+
+    def archivo(self):
+        return f"{MT}/state-{self.s['escritorio']}.json"
+
+    def plan(self, real=True):
+        return mt_plan(copy.deepcopy(self.s), real)
+
+    def sorpresa(self):
+        mt_sorpresa(self.s)
+
+    def alto(self, pw):
+        """Más alta que en customize: en una terminal lo que importa son las líneas."""
+        x, y = VistaHD.celda() or (8, 16)
+        return max(2, round(pw * x * .8 / y) * 2)
+
+    @staticmethod
+    def nombre_fondo(s):
+        return f"{s['letra']['mono'] or 'your font'} {s['letra']['tam']}"
+
+    def previa(self, L, U, s2, px, py, pw, ph):
+        modo = {0: "estilo", 1: "colores", 6: "prompt", 7: "saludo", 8: "shell"}.get(self.paso, "")
+        if self.hd:
+            cw, ch = self.hd.celda() or (8, 16)
+            an = min(1300, round(pw * cw))
+            self.hd.pedir((json.dumps(s2), modo, pw, ph), ({**copy.deepcopy(s2), "_mesa": self.mesa}, an, round(an * (ph // 2 * ch) / (pw * cw)), modo, 1))
+            self.sitio_imagen(L, U, px, py, pw, ph)
+        else:
+            f = s2["fondo"]
+            mt_celdas(L, px, py, pw, ph // 2, s2, modo, self.miniatura(s2, pw, ph) if f["tipo"] == "generado" or f["tipo"] == "archivo" and f["ruta"] else None)
+
+    # ── Pasos ──
+    def items(self):
+        return [self.p_estilo, self.p_colores, self.p_letra, self.p_ventana, self.p_fondo, self.p_cursor, self.p_prompt, self.p_saludo, self.p_shell, self.p_teclas, self.p_libre, self.p_aplicar][self.paso]()
+
+    def p_estilo(self):
+        t = mt_terminales()
+        def usar(n):
+            self.recordar("estilo")
+            mt_poner_estilo(self.s, n)
+            self.di(f"Style “{n}” set. Continue with → or go straight to Apply (a)")
+        r = [self.titulo("Make your terminal yours"), self.nota("Found: " + ", ".join(MT_TERMINALES[x] for x in t) + "." if t else "I can't find a terminal I know (" + ", ".join(MT_TERMINALES.values()) + "): only the prompt, the welcome and the commands will change."),
+             self.nota("A style fills in everything at once. Your font and your keys stay as they are."), self.boton("Surprise me", lambda: self.tecla("s"), "Invents a terminal that does not exist yet. Also with the s key", True), self.titulo("Styles")]
+        for n, d in MT_ESTILOS.items():
+            p = PALETAS[d[1]]
+            r.append(self.opcion(n, self.s["estilo"] == n, lambda n=n: usar(n), d[0], [p[c] for c in ("fondo", "acento", "acento2", "acento3")], previa=lambda x, n=n: mt_poner_estilo(x, n)))
+        return r + self.mis_perfiles()
+
+    def p_colores(self):
+        s = self.s
+        def usar(n, p):
+            self.poner("paleta", dict(p), "colores")
+            s["paleta_nombre"], s["ansi"] = n, {}
+        def del_fondo(claro):
+            m = pixeles({**self.mesa["fondo"], "filtro": "None"}, self.mesa["paleta"], 64, 36)
+            if not m:
+                return self.di("I can't read that wallpaper (is ImageMagick missing?)")
+            usar("From my wallpaper" + (" (light)" if claro else ""), paleta_de_pixeles([q for fi in m for q in fi], claro))
+        def color(nombre, v, f):
+            return {"c": "color", "t": nombre, "v": v, "ayuda": "Enter to pick hue, vividness and light, or type the code", "fn": lambda: setattr(self, "ventana", Color(self, nombre, v, f))}
+        r = [self.titulo("Colors"), self.boton("The same as my desktop", lambda: usar("My desktop", self.mesa["paleta"]), "The palette you chose in customize"), self.boton("Take them from my wallpaper", lambda: del_fondo(False)), self.boton("Take them from my wallpaper, light version", lambda: del_fondo(True)),
+             self.boton("Invent a palette", lambda: usar("Invented", paleta_azar()), "Combines harmonious colors. Press it as many times as you like", True), self.titulo("Palettes")]
+        for n, p in PALETAS.items():
+            r.append(self.opcion(n, s["paleta_nombre"] == n, lambda n=n, p=p: usar(n, p), "", [p[c] for c in ("fondo", "panel", "acento", "acento2", "acento3", "rojo", "verde", "amarillo", "azul")], previa=lambda x, p=p: x.update(paleta=dict(p), ansi={})))
+        r.append(self.titulo("Main colors"))
+        for k, n in dict(fondo="Background", texto="Text", acento="Main accent and cursor", acento2="Second accent", acento3="Third accent", panel="Tabs and panels", tenue="Secondary text").items():
+            r.append(color(n, s["paleta"][k], lambda v, k=k: (self.poner("paleta." + k, v, "colores"), s.update(paleta_nombre="Mine"))))
+        r += [self.titulo("The 16 terminal colors"), self.nota("The ones every program uses. They come from the palette; change any of them on its own.")]
+        nom = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
+        for i, c in enumerate(mt_ansi(s)):
+            it = color(f"{i:>2} {nom[i % 8]}{' (bright)' if i > 7 else ''}", c, lambda v, i=i: self.poner("ansi", {**s["ansi"], str(i): v}, "colores"))
+            if str(i) in s["ansi"]:
+                it["borrar"], it["ayuda"] = lambda i=i: self.poner("ansi", {k: v for k, v in s["ansi"].items() if k != str(i)}, "colores"), "Changed by you · Del to go back to the palette's"
+            r.append(it)
+        return r
+
+    def p_letra(self):
+        q = "letra"
+        nerd = [f for f in lista_mono() if re.search(r"nerd|\bNF[MP]?\b", f, re.I)]
+        r = [self.titulo("Font"), self.ciclo("Family", "letra.mono", ["", *lista_mono()], q, f"{len(lista_mono())} fonts for terminals installed"), self.barra("Size", "letra.tam", 6, 32, q, "pt"),
+             self.barra("Line height", "letra.alto", 70, 200, q, "%", 5), self.barra("Letter width", "letra.ancho", 70, 160, q, "%", 5), self.si_no("Join symbols like => and != (ligatures)", "letra.ligaduras", q, "Only if the font has them; Fira Code, JetBrains Mono…")]
+        if not nerd:
+            r.append(self.nota("You have no Nerd Font: the arrows and icons of some prompts will look like squares. Install one, for example “JetBrainsMono Nerd Font”.", "amarillo"))
+        elif self.s["letra"]["mono"] and self.s["letra"]["mono"] not in nerd:
+            r.append(self.nota("This font has no icons of its own; kitty and ghostty borrow them from another one.", "tenue"))
+        if nerd:
+            r.append(self.titulo("With icons included"))
+            r += [self.opcion(f, self.s["letra"]["mono"] == f, lambda f=f: self.poner("letra.mono", f, q), previa=lambda x, f=f: x["letra"].update(mono=f)) for f in nerd[:40]]
+        return r
+
+    def p_ventana(self):
+        q, v = "ventana", self.s["vent"]
+        r = [self.titulo("Window"), self.barra("Opacity", "vent.opacidad", 10, 100, q, "%", 2, libre=False), self.si_no("Blur what is behind", "vent.blur", q, "In kitty and ghostty where the desktop allows it. On niri and Hyprland the blur is set in customize"),
+             self.barra("Margin", "vent.margen", 0, 80, q, "px", 2), self.si_no("Title bar", "vent.marco", q, "Without it, only your text remains"), self.barra("Dim the splits you are not using", "vent.apagar", 30, 100, q, "%", 5, "100 % = all the same", libre=False)]
+        r += [self.titulo("Tabs"), self.ciclo("Style (kitty)", "vent.pestanas", list(MT_PESTANAS), q, nombres=MT_PESTANAS), self.si_no("At the bottom", "vent.pest_abajo", q)]
+        r += [self.titulo("Size when it opens"), self.nota("In letters. 0 = whatever it is now."), self.barra("Columns", "vent.cols", 0, 240, q, "", 5), self.barra("Rows", "vent.filas", 0, 80, q, "", 2)]
+        if v["opacidad"] < 45:
+            r.append(self.nota("That see-through, the text gets hard to read over a busy wallpaper.", "amarillo"))
+        return r
+
+    def p_fondo(self):
+        s, f, q = self.s, self.s["fondo"], "fondo"
+        def gen(n):
+            if f["tipo"] == "generado" and f["estilo"] == n:
+                return self.poner("fondo.semilla", random.randint(1, 999), q)
+            self.poner("fondo", {**f, "tipo": "generado", "estilo": n}, q)
+        def ruta(v):
+            v = os.path.expanduser(v.strip())
+            if not os.path.isfile(v):
+                return self.di("Does not exist: " + v)
+            self.poner("fondo", {**f, "tipo": "archivo", "ruta": v}, q)
+        r = [self.titulo("A picture inside the terminal"), self.nota("Behind the text, only in the terminal. Works in kitty, ghostty 1.2 or later and Konsole."), self.opcion("None", f["tipo"] == "ninguno", lambda: self.poner("fondo.tipo", "ninguno", q), previa=lambda x: x["fondo"].update(tipo="ninguno"))]
+        if f["tipo"] != "ninguno":
+            r.append(self.barra("How much it is covered", "fondo.tinte", 0, 100, q, "%", 2, "More = the text reads better; less = you see more picture", libre=False))
+            if f["tipo"] == "generado":
+                r.append(self.barra("Drawing number", "fondo.semilla", 1, 999, q, ayuda="Each number is a different drawing"))
+            else:
+                r.append(self.ciclo("Filter", "fondo.filtro", list(FILTROS), q, "“Tint” and “Duotone” use your palette"))
+        r += [self.titulo("Drawn with your colors")] + [self.opcion(n, f["tipo"] == "generado" and f["estilo"] == n, lambda n=n: gen(n), ayuda="Enter again = a different drawing", previa=lambda x, n=n: x["fondo"].update(tipo="generado", estilo=n)) for n in GENERADORES]
+        if self.imagenes is None:
+            self.imagenes = buscar_fondos([])
+        r += [self.titulo("My images"), self.boton("Another file…", lambda: setattr(self, "ventana", Escribir(self, "Path of the image", "~/", ruta)))]
+        for i in self.imagenes:
+            if i.lower().endswith(IMAGENES):
+                r.append(self.opcion(os.path.basename(i), f["tipo"] == "archivo" and f["ruta"] == i, lambda i=i: self.poner("fondo", {**f, "tipo": "archivo", "ruta": i}, q), ayuda=corto(i), previa=lambda x, i=i: x["fondo"].update(tipo="archivo", ruta=i)))
+        return r
+
+    def p_cursor(self):
+        q = "cursor"
+        return [self.titulo("Cursor"), self.ciclo("Shape", "cur.forma", MT_CURSORES, q), self.barra("Thickness", "cur.grosor", 1, 8, q, ""), self.si_no("Blink", "cur.parpadeo", q), self.ciclo("Trail (kitty)", "cur.estela", [0, 1, 2, 3], q, "The cursor leaves a trail when it jumps", {0: "None", 1: "Short", 2: "Normal", 3: "Long"}),
+                self.titulo("Behavior"), self.ciclo("Warning bell", "cur.campana", ["None", "Flash", "Sound"], q), self.barra("Lines it remembers", "cur.historial", 1000, 100000, q, "", 1000), self.si_no("Copy just by selecting", "cur.copiar", q)]
+
+    def p_prompt(self):
+        s, pr, q = self.s, self.s["prompt"], "prompt"
+        def usar(n):
+            self.poner("prompt", copy.deepcopy(MT_PROMPTS[n]), q)
+            self.fp = 0
+        r = [self.titulo("Prompt"), self.nota("The line where you type. Start from one of these and change it piece by piece below.")]
+        if not hay("starship"):
+            r.append(self.nota("It needs starship, which you don't have yet. The last step tells you how to install it.", "amarillo"))
+        r += [self.opcion(n, pr == v, lambda n=n: usar(n), previa=lambda x, v=v: x.update(prompt=copy.deepcopy(v))) for n, v in MT_PROMPTS.items()]
+        nc = {**COLORES, "panel": "panel"}
+        cols = ["acento", "acento2", "acento3", "texto", "tenue", "rojo", "verde", "amarillo", "azul", "magenta", "cian"]
+        r += [self.titulo("Shape"), self.ciclo("Pieces look like", "prompt.forma", list(MT_FORMAS), q), self.ciclo("Lines", "prompt.lineas", [1, 2], q, nombres={1: "One", 2: "Two: information above, you type below"}), self.si_no("Empty line before it", "prompt.aire", q)]
+        if pr["lineas"] == 2:
+            r += [self.si_no("Join both lines with ╭─ ╰─", "prompt.marco", q), self.ciclo("Fill up to the right side", "prompt.relleno", [" ", "·", "─", "━", "┄", "~", "═"], q, "Only if there are pieces on the right", {" ": "nothing"})]
+        r += [self.ciclo("Symbol", "prompt.simbolo", [*MT_SIMBOLOS, *([pr["simbolo"]] if pr["simbolo"] not in MT_SIMBOLOS else [])], q), self.texto("A symbol of mine", "prompt.simbolo", q, "Anything: a letter, an emoji, a word"), self.ciclo("Symbol color", "prompt.simbolo_color", cols, q, "It turns red when a command fails", nc)]
+        ps = pr["piezas"]
+        def anade(t):
+            self.poner("prompt.piezas", [*ps, trozo_prompt(t, cols[len(ps) % 3], "left", "★" if t == "texto" else "")], q)
+            self.fp = len(ps)
+            self.di("Added. Its settings are right below")
+        def quita(i):
+            self.poner("prompt.piezas", [x for j, x in enumerate(ps) if j != i], q)
+        def mueve(d):
+            n = list(ps)
+            j = max(0, min(len(n) - 1, self.fp + d))
+            n[self.fp], n[j] = n[j], n[self.fp]
+            self.poner("prompt.piezas", n, q)
+            self.fp = j
+        self.fp = max(0, min(self.fp, len(ps) - 1))
+        r += [self.titulo("Pieces"), self.nota("From left to right. Each one only shows up when it has something to say: the branch, inside a git project; the time a command took, if it was long…")]
+        for i, x in enumerate(ps):
+            it = self.opcion(MT_PIEZAS[x["t"]][0], i == self.fp, lambda i=i: setattr(self, "fp", i), ("on the right" if x["lado"] == "right" else "") + (f"“{x['texto']}”" if x["t"] == "texto" else ""), [s["paleta"][x["color"]]], ayuda="Enter to change it · Del to remove it")
+            it["borrar"] = lambda i=i: quita(i)
+            r.append(it)
+        puestas = {x["t"] for x in ps} - {"texto"}
+        r.append(self.boton("Add a piece…", lambda: setattr(self, "ventana", Elegir(self, "What do you want to know?", [(k, v[0]) for k, v in MT_PIEZAS.items() if k not in puestas], None, anade)), fuerte=True))
+        if ps:
+            x, b = ps[self.fp], f"prompt.piezas.{self.fp}."
+            r.append(self.titulo("This piece: " + MT_PIEZAS[x["t"]][0]))
+            if x["t"] == "texto":
+                r.append(self.texto("What it says", b + "texto", q))
+            if x["t"] == "carpeta":
+                r.append(self.barra("Folders shown", "prompt.largo", 1, 10, q, ayuda="How many folders of the path before shortening it with …"))
+            r += [self.ciclo("Color", b + "color", cols, q, nombres=nc), self.ciclo("Side", b + "lado", ["left", "right"], q, "On the right with one line, only fish and zsh can show it" if pr["lineas"] == 1 else ""), self.boton("Move to the left", lambda: mueve(-1)), self.boton("Move to the right", lambda: mueve(1)),
+                  self.boton("Remove", lambda: quita(self.fp))]
+        return r
+
+    def p_saludo(self):
+        g, q = self.s["saludo"], "saludo"
+        r = [self.titulo("When a terminal opens")]
+        for t, d in (("None", "nothing big"), ("Big text", "your name, or whatever you want, in huge letters"), ("Drawing", "pixel art with your colors"), ("My picture", "an image of yours, or a .txt with your own ASCII art"), ("Fastfetch", "your distro's logo and system info")):
+            r.append(self.opcion(t, g["tipo"] == t, lambda t=t: self.poner("saludo.tipo", t, q), d, previa=lambda x, t=t: x["saludo"].update(tipo=t)))
+        t = g["tipo"]
+        if t in ("Big text", "Drawing", "My picture"):
+            r.append(self.titulo(t))
+        if t == "Big text":
+            r += [self.texto("Text", "saludo.texto", q, "Letters, numbers and signs. If it is long it uses several lines"), self.ciclo("Letters", "saludo.rotulo", MT_ROTULOS, q), self.ciclo("Color", "saludo.color", MT_COLOREADOS, q)]
+        elif t == "Drawing":
+            r += [self.ciclo("Drawing", "saludo.dibujo", list(MT_DIBUJOS), q), self.barra("Size", "saludo.tam", 1, 3, q, "x", libre=False)]
+        elif t == "My picture":
+            def pon(v):
+                v = os.path.expanduser(v.strip())
+                self.poner("saludo.ruta", v, q)
+                if not os.path.isfile(v):
+                    self.di("Does not exist: " + v)
+            r += [{"c": "texto", "t": "File", "v": corto(g["ruta"]), "vacio": "choose one", "ayuda": "An image, or a .txt file", "fn": lambda: setattr(self, "ventana", Escribir(self, "Path of the image or .txt", g["ruta"] or "~/", pon))}, self.barra("Width", "saludo.ancho", 10, 76, q, "", 2, libre=False)]
+        r += [self.titulo("Also show"), self.si_no("A greeting by the time of day", "saludo.hola", q), self.si_no("Computer information", "saludo.info", q)]
+        if g["info"]:
+            def cambia(k):
+                self.poner("saludo.filas", [x for x in MT_INFO if (x in g["filas"]) != (x == k)], q)
+            r += [{"c": "sino", "t": "  " + n, "v": k in g["filas"], "ayuda": "Space or Enter to toggle", "fn": lambda k=k: cambia(k)} for k, (_, n) in MT_INFO.items()] + [self.si_no("  With icons", "saludo.iconos", q, "They need a Nerd Font")]
+        r += [self.si_no("My colors", "saludo.barra", q), self.texto("A reminder", "saludo.nota", q, "Something you want to see every time", "(none)"), self.si_no("A random phrase", "saludo.frase", q)]
+        if g["frase"]:
+            r.append(self.texto("My phrases", "saludo.frases", q, "Separate them with |", "(the ones included)"))
+        return r + [self.titulo("Order"), self.si_no("Replace the greeting I already had", "saludo.limpiar", q, "Clears the screen first, so an old fastfetch or message does not show twice")]
+
+    def p_shell(self):
+        g, q = self.s["shell"], "shell"
+        ins = [x for x in ("bash", "zsh", "fish") if hay(x)]
+        r = [self.titulo("Shell"), self.nota("The program that reads what you type. Everything here works in " + ", ".join(ins) + "."), self.ciclo("Open my terminals with", "shell.cual", ["", *ins], q, "It only changes your terminals, not your login shell"),
+             self.si_no("Files, commands and manuals with my colors", "shell.colores", q, "ls, eza, grep, man, fzf, bat, and what you type in fish"), self.titulo("Handy commands")]
+        for k, (n, d, *_) in MT_UTILES.items():
+            r.append({"c": "sino", "t": n, "v": k in g["utiles"], "desc": d, "ayuda": d, "fn": lambda k=k: self.poner("shell.utiles", [x for x in MT_UTILES if (x in g["utiles"]) != (x == k)], q)})
+        def escribe(i=None):
+            def ya(v):
+                n, _, o = v.partition("=")
+                n, o = n.strip(), o.strip()
+                if not re.fullmatch(r"[\w.+-]+", n) or not o:
+                    return self.di("Write it like this:  name = command")
+                a = list(g["alias"])
+                a[i if i is not None else len(a):(i + 1) if i is not None else len(a)] = [{"nombre": n, "orden": o}]
+                self.poner("shell.alias", a, q)
+            x = g["alias"][i] if i is not None else None
+            self.ventana = Escribir(self, "Your command", f"{x['nombre']} = {x['orden']}" if x else "", ya, "name = command     for example:  update = sudo pacman -Syu")
+        r += [self.titulo("My own commands"), self.nota("A short name for something long. They run what you write, as is.")]
+        for i, x in enumerate(g["alias"]):
+            it = {"c": "texto", "t": x["nombre"], "v": x["orden"], "vacio": "", "ayuda": "Enter to change it · Del to remove it", "fn": lambda i=i: escribe(i)}
+            it["borrar"] = lambda i=i: self.poner("shell.alias", [y for j, y in enumerate(g["alias"]) if j != i], q)
+            r.append(it)
+        return r + [self.boton("Add a command…", escribe, fuerte=True)]
+
+    def p_teclas(self):
+        s, q = self.s, "teclas"
+        ts = s["teclas"]
+        def nuevo():
+            self.poner("teclas", [*ts, _t("ctrl+shift", "n", "ventana")], q)
+            self.fa = len(ts)
+        def utiles():
+            self.poner("teclas", [*ts, *[copy.deepcopy(x) for x in MT_TECLAS if not any(y["accion"] == x["accion"] for y in ts)]], q)
+        r = [self.titulo("Keys inside the terminal"), self.nota("For kitty, ghostty and Alacritty (this last one has no tabs or splits). They are added to the ones you already have.")]
+        for i, a in enumerate(ts):
+            it = self.opcion(combo_bonito(a), i == self.fa, lambda i=i: setattr(self, "fa", i), a["orden"] or "type the command" if a["accion"] == "orden" else MT_ACCIONES[a["accion"]][0], ayuda="Enter to change it · Del to remove it")
+            it["borrar"] = lambda i=i: self.poner("teclas", [x for j, x in enumerate(ts) if j != i], q)
+            r.append(it)
+        r += [self.boton("Add a key", nuevo, fuerte=True), self.boton("Add a useful set", utiles, "Splits, tabs, text size and clear")]
+        self.fa = max(0, min(self.fa, len(ts) - 1))
+        if ts:
+            a, b = ts[self.fa], f"teclas.{self.fa}."
+            r += [self.titulo("Settings: " + combo_bonito(a)), self.ciclo("What it does", b + "accion", list(MT_ACCIONES), q, nombres={k: v[0] for k, v in MT_ACCIONES.items()})]
+            if a["accion"] == "orden":
+                r.append(self.texto("Command", b + "orden", q, "It is typed for you, with Enter included"))
+            for m, n in (("ctrl", "Ctrl"), ("shift", "Shift"), ("alt", "Alt"), ("super", "Super (Windows key)")):
+                r.append({"c": "sino", "t": n, "v": m in a["mods"], "ayuda": "Space or Enter to toggle", "fn": lambda m=m: self.poner(b + "mods", [x for x in a["mods"] if x != m] if m in a["mods"] else [*a["mods"], m], q)})
+            def limpia():
+                a["tecla"] = a["tecla"].strip() or "n"
+            r.append(self.texto("Key", b + "tecla", q, "A letter or number, F1…F12, enter, space, tab, left, del…", al=limpia))
+            if not set(a["mods"]) - {"shift"} and not re.fullmatch(r"[fF]\d+", a["tecla"]):
+                r.append(self.nota("Without Ctrl, Alt or Super you won't be able to type that key normally.", "rojo"))
+            if a["mods"] == ["ctrl"] and a["tecla"].lower() in "cdz":
+                r.append(self.nota("Careful: that key is the one that stops programs in the terminal.", "amarillo"))
+        return r
+
+    def p_libre(self):
+        def abrir(f, com):
+            def ya():
+                if not os.path.exists(f):
+                    escribir(f, f"{com} Your own lines. They are read last, so they override everything else. customize never changes this file.\n")
+                self.editar_archivo(f)
+            return ya
+        r = [self.titulo("Free zone"), self.nota("No limits here: whatever your shell or your terminal accepts, you can write as is.")]
+        for f, com, d, si in ((MT + "/extra.sh", "#", "bash and zsh", True), (MT + "/extra.fish", "#", "fish", hay("fish")), (CONF + "/kitty/myterminal-extra.conf", "#", "kitty", hay("kitty"))):
+            if si:
+                r.append(self.boton(f"My lines for {d}", abrir(f, com), corto(f) + " · Opens in your editor; when you close it you come back here"))
+        r.append(self.titulo("Files of your terminals"))
+        for t, f in (("kitty", "kitty/kitty.conf"), ("ghostty", "ghostty/config"), ("foot", "foot/foot.ini"), ("alacritty", "alacritty/alacritty.toml"), ("fish", "fish/config.fish")):
+            if hay(t):
+                r.append(self.boton(corto(f"{CONF}/{f}"), abrir(f"{CONF}/{f}", "#"), "Opens in your editor"))
+        return r + [self.boton("~/.bashrc", abrir(CASA + "/.bashrc", "#"), "Opens in your editor")]
+
+    def p_aplicar(self):
+        s, u = self.s, self.s["usar"]
+        r = [self.titulo("Apply"), self.nota("Only what is ticked gets changed. Everything is backed up, so you can always go back.")]
+        v = {"colores": s["paleta_nombre"], "letra": self.nombre_fondo(s), "ventana": f"{s['vent']['opacidad']} %", "fondo": {"ninguno": "none", "generado": s["fondo"]["estilo"]}.get(s["fondo"]["tipo"], os.path.basename(s["fondo"]["ruta"])), "cursor": s["cur"]["forma"],
+             "prompt": next((n for n, x in MT_PROMPTS.items() if x == s["prompt"]), "yours"), "saludo": s["saludo"]["tipo"], "shell": f"{len(s['shell']['utiles']) + len(s['shell']['alias'])}", "teclas": str(len(s["teclas"]))}
+        for k, n in MT_SECCIONES.items():
+            r.append({"c": "sino", "t": n, "v": u[k], "desc": v[k] if u[k] else "", "ayuda": "Tick what you want to change", "fn": lambda k=k: self.poner("usar." + k, not u[k])})
+        f = mt_faltan(s)
+        if f:
+            r += [self.titulo("Missing programs")] + [self.nota(f"{q}: for {PAQUETES[q][0]}", "amarillo") for q in f]
+            o = orden_instalar(f)
+            if o:
+                r.append(self.boton("Install: " + o, lambda: self.fuera(o, pausa=True), "It runs in plain sight and asks you to confirm"))
+        r += [self.titulo(""), self.boton("APPLY EVERYTHING", self.aplicar, "Writes the configuration, checks it and reloads it", True), self.boton("See what will change first", self.ver_plan), self.boton("Save as profile", self.guardar_perfil)]
+        if os.path.exists(f"{MT}/shell-{self.e().xdg_real()}.sh"):
+            r.append(self.boton("Turn MyTerminal off", self.apagar, "Your terminal goes back to what customize or you had set. Your choices here are kept"))
+        return r + self.volver_atras()
+
+    def apagar(self):
+        inf = ejecutar(mt_plan({**copy.deepcopy(self.s), "usar": dict.fromkeys(MT_SECCIONES, False)}), "MyTerminal: off")
+        mal = [t for q, t in inf if q == "fallo"]
+        self.di("Careful: " + mal[0] if mal else "Off. Open a new terminal. To turn it on again, press Apply")
+
+    def mostrar_informe(self, inf):
+        super().mostrar_informe(inf)
+        v = self.ventana
+        if v and v.titulo == "Done!":
+            kitty = hay("kitty") and self.e().activo
+            v.lineas = [("verde", f"✔ {sum(q == 'ok' for q, _ in inf)} changes made."), ("texto", ("kitty has already changed. " if kitty else "") + "Open a new terminal to see the prompt, the welcome and the commands.")] + v.lineas[1 + 1 + (1 if v.lineas[2:3] and v.lineas[2][1].startswith("Open and close") else 0):]
+
+
+def principal_mt(a, esc):
+    """customize --MT …"""
+    esc = esc or actual() or next((i for i, e in ESCRITORIOS.items() if e.instalado), "gnome")
+    if not a:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print("Open it in a terminal: customize --MT", file=sys.stderr)
+            return 2
+        MyTerminal(esc).correr()
+        return 0
+    s, o, resto = MyTerminal(esc).s, a[0], a[1:]
+    if o == "--profiles":
+        print("\n".join(sorted(os.path.basename(f)[:-5] for f in glob.glob(MT + "/profiles/*.json"))) or "You haven't saved any MyTerminal profile yet.")
+        return 0
+    if o == "--preview":
+        print("\n".join("· " + x.desc() for x in mt_plan(s, False)) if any(s["usar"].values()) else "You haven't chosen anything yet in MyTerminal")
+        return 0
+    if o == "--off":
+        s["usar"] = dict.fromkeys(MT_SECCIONES, False)
+        return mt_directo(s, False)
+    if o == "--surprise":
+        mt_sorpresa(s)
+        return mt_directo(s)
+    if o == "--style":
+        n = next((x for x in MT_ESTILOS if x.lower() == " ".join(resto).lower()), None)
+        if not n:
+            print("Styles: " + ", ".join(MT_ESTILOS), file=sys.stderr)
+            return 1
+        mt_poner_estilo(s, n)
+        return mt_directo(s)
+    if o == "--profile":
+        d = leer_json(f"{MT}/profiles/{' '.join(resto)}.json") if resto else {}
+        if not d:
+            print("That profile does not exist or is damaged. To see yours: customize --MT --profiles", file=sys.stderr)
+            return 1
+        d["escritorio"] = esc
+        return mt_directo(completar(mt_estado(esc), d))
+    print(f"I don't understand “{o}”. See: customize --help", file=sys.stderr)
+    return 2
+
+
+def mt_directo(s, guarda=True):
+    inf = ejecutar(mt_plan(copy.deepcopy(s)), f"MyTerminal: {(s['estilo'] or s['paleta_nombre']) if guarda else 'off'}")
+    mal = [t for q, t in inf if q == "fallo"]
+    for t in mal:
+        print("✘ " + t, file=sys.stderr)
+    if guarda and (not mal or any(q == "ok" for q, _ in inf)):
+        escribir(f"{MT}/state-{s['escritorio']}.json", json.dumps(s, indent=2, ensure_ascii=False) + "\n")
+    if not mal:
+        print("Done. Open a new terminal to see it all." if guarda else "MyTerminal is off.")
+    return 1 if mal else 0
 
 
 def depurar(d, esc):
@@ -5642,6 +7079,8 @@ def principal():
             print(f"I don't know the desktop “{esc}”. Available: {' '.join(ESCRITORIOS)}", file=sys.stderr)
             return 2
         del a[i:i + 2]
+    if a and a[0].lower() in ("--mt", "--myterminal"):
+        return principal_mt(a[1:], esc)
     silencio = "--quiet" in a
     a = [x for x in a if x != "--quiet"]
     if not a:
